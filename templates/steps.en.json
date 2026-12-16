@@ -1,0 +1,38 @@
+[
+  {
+    "kind": "welcome",
+    "title": "Welcome to {name} Setup",
+    "body": "{description}\n\nSelect Next to continue.",
+    "next": ""
+  },
+  {
+    "kind": "components",
+    "title": "Choose components",
+    "body": "Required components will be installed automatically.",
+    "next": ""
+  },
+  {
+    "kind": "directory",
+    "title": "Choose installation folder",
+    "body": "Select a destination for {name}.",
+    "next": ""
+  },
+  {
+    "kind": "review",
+    "title": "Ready to install",
+    "body": "Check the selected components and installation folder.",
+    "next": "Install"
+  },
+  {
+    "kind": "install",
+    "title": "Installing {name}",
+    "body": "Preparing your files.",
+    "next": ""
+  },
+  {
+    "kind": "finish",
+    "title": "Installation complete",
+    "body": "Installed {name} {version} in {directory}.",
+    "next": "Finish"
+  }
+]

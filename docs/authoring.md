@@ -1,0 +1,89 @@
+# 프로젝트와 자동화
+
+## 프로젝트 파일
+
+`rsi init <폴더> --id <앱ID> --name <표시이름> [--language ko|en]`으로 시작합니다. 프로젝트를 열기 전 출처를 확인하세요. 파일 경로는 프로젝트를 기준으로 하고, 대상 경로는 설치 폴더를 기준으로 합니다. 구분자는 `/`와 `\` 모두 허용됩니다. JSON 안에서 역슬래시는 두 번 씁니다.
+
+| 필드 | 사용법 |
+| --- | --- |
+| `format` | 현재 값은 `1` |
+| `app` | 고유한 `id`, 표시용 `name`, SemVer `version`, `publisher`, `description`, 기본 설치 하위 폴더 `install_dir` |
+| `wizard_language` | 기본 마법사 UI에 사용할 `ko` 또는 `en` |
+| `theme` | `accent`, `background`, `foreground`, `sidebar`는 #RRGGBB, `layout`은 `sidebar`·`top`·`minimal`, `radius`는 0–40, `font`는 설치 PC의 글꼴 |
+| `steps` | 각 단계는 `kind`, `title`, `body`, `next`로 구성. `next`가 비어 있으면 자동 버튼 문구 사용 |
+| `modules` | 공통 필드는 `id`, `name`, `description`, `required`, `selected`, `depends`, `kind`, `target` |
+| `requirements` | `min_free_mb`는 설치 드라이브 최소 여유 공간(MiB), `tools`는 PATH에서 찾을 실행 파일 이름 배열 |
+| `script` | UTF-8 JavaScript 파일. 기본값은 `hooks.js` |
+| `register_uninstaller` | Windows 설치된 앱 목록에 등록. 기본값은 `true` |
+| `shortcuts` | 예시 항목 `{"location":"start_menu","name":"Notes","path":"bin/notes.exe"}`. `desktop`도 지원 |
+| `registry` | 현재 사용자의 REG_SZ 값. 예시 항목 `{"key":"Software\\Example\\Notes","name":"Location","value":"{directory}"}` |
+
+단계는 `welcome`, `license`, `components`, `directory`, `review`, `custom`, `install`, `finish` 중에서 선택합니다. `custom`은 여러 개 둘 수 있습니다. 최소 한 개의 사전 단계 뒤에 `install`과 `finish`를 순서대로 둡니다. `license.body`에 사용권 전문을 넣으면 동의가 필요합니다. 문구에 `{name}`, `{version}`, `{publisher}`, `{description}`, `{directory}`를 쓸 수 있습니다. 레지스트리 값에서는 이름, 버전, 설치 경로를 지원합니다.
+
+`kind: "local"` 모듈은 `path` 아래 파일을 재귀적으로 포함합니다. 폴더 입력에서는 `target`이 대상 폴더이고 빈 값은 설치 루트입니다. 단일 파일 입력에서는 `target`이 새 파일명까지 포함한 경로이고 빈 값은 원래 파일명입니다. 심볼릭 링크·정션·상위 경로와 키 파일은 패키지에 넣을 수 없습니다. 동일 대상 파일에 두 번 쓰면 중단됩니다. 원격 모듈은 [다운로드·소스 빌드](remote.md)를 참고하세요.
+
+## CLI 계약
+
+기본 결과는 UTF-8 JSON입니다. `--json`은 한 줄로 출력합니다. 진행 상황과 실행 오류는 stderr로 분리됩니다. 실행 중 오류가 발생하면 0이 아닌 종료 코드를 반환합니다. `--log 경로`를 지정하면 진행과 결과가 JSON Lines로 추가됩니다. 명령행 구문 오류나 도움말은 일반 텍스트입니다.
+
+| 명령 | 역할 |
+| --- | --- |
+| `rsi schema` | 프로젝트의 JSON Schema 출력 |
+| `rsi get <폴더> [/app/version]` | 전체 또는 JSON Pointer로 선택한 값 읽기 |
+| `rsi set <폴더> /app/version -` | 기존 값을 JSON으로 교체. 마지막 인수가 `-`이면 표준 입력을 읽음 |
+| `rsi apply <폴더>` | stdin의 JSON Merge Patch 적용. 객체는 병합, 배열은 전체 교체, null은 필드 제거 |
+| `rsi script <폴더> [--write]` | 스크립트 읽기 또는 stdin으로 교체. 저장 전 JS 구문 확인 |
+| `rsi validate <폴더>` | 구문·파일·의존성·원격 설정 검사. 원격 주소에 연결하거나 훅을 실행하지 않음 |
+| `rsi plan <폴더 또는 EXE>` | 선택 결과, 의존 순서, 명령, 필수 도구와 동의 필요 여부 출력 |
+| `rsi hash <파일>` | SHA-256 출력 |
+| `rsi prefetch <폴더 또는 EXE>` | 선택한 원격 입력만 검증해 캐시에 저장 |
+| `rsi build <폴더>` | 단일 EXE를 작성하고 서명. 검증이 끝난 결과만 dist에 게시 |
+| `rsi verify <EXE>` | 설치 파일 서명, 내장 프로젝트, 파일 SHA-256 확인 |
+| `rsi install <EXE>` | 마법사 실행. `--silent`로 UI 생략 |
+| `rsi audit <설치경로>` | 설치 기록과 비교한 `healthy`, `missing`, `changed` 확인. 파일 변경은 결과 데이터로 보고되므로 자동화에서는 `healthy` 값을 검사 |
+| `rsi repair <EXE>` | 같은 패키지와 기존 모듈 선택으로 관리 파일 복구 |
+| `rsi uninstall <EXE>` | 같은 패키지로 사용자 변경 파일을 남기며 제거 |
+
+생성한 설치 EXE 자체도 `install`, `repair`, `uninstall`, `plan`, `verify`, `prefetch`를 지원합니다. 이때 EXE 경로 인수는 생략합니다. Windows GUI 실행 파일의 종료 코드와 출력을 수집할 때는 프로세스가 끝날 때까지 기다리고 출력을 리디렉션하거나 `rsi.exe`로 호출하세요.
+
+- `--modules a,b`는 기본 선택을 대체합니다. 필수 요소와 전이 의존성은 항상 추가합니다. 복구·제거는 설치 기록에 따릅니다.
+- `--dir 폴더`는 설치 경로를 지정합니다. 기본 경로를 변경한 경우 복구와 제거에도 같은 경로를 전달하세요.
+- `--var key=value` 형식의 키는 영문자·숫자로 시작하는 ASCII 식별자여야 합니다. 예를 들어 `--var channel=beta`를 전달하면 `ctx.variables.channel`에서 읽습니다. 여러 번 지정할 수 있고 설치 기록에 저장되므로 비밀값을 전달하지 마세요.
+- `--accept-license`, `--allow-build`는 무인 실행에서 동의를 명시합니다. 소스 빌드를 포함한 복구에도 빌드 동의가 필요합니다. `--cache 폴더`, `--offline`은 원격 모듈의 캐시 사용을 제어합니다.
+- `--certificate-sha256`으로 배포자 인증서를 고정하고 `--require-trusted`로 로컬 신뢰 검사도 요구합니다. [인증서 운영](signing.md) 지침을 확인하세요.
+
+### PowerShell 7 예제
+
+```powershell
+$rsi = (Resolve-Path .\target\release\rsi.exe).Path
+'"1.2.0"' | & $rsi set .\demo /app/version -
+$modules = & $rsi get .\demo /modules | ConvertFrom-Json
+$modules[0].description = 'Notes 필수 구성 요소'
+@{modules = @($modules)} | ConvertTo-Json -Depth 10 | & $rsi apply .\demo
+@'
+function beforeInstall(ctx) {
+  log(ctx.app.name + ' ' + ctx.app.version);
+}
+function afterInstall(ctx) {
+  writeIni('settings.ini', {
+    app: { channel: ctx.variables.channel || 'stable', language: ctx.language }
+  });
+}
+'@ | & $rsi script .\demo --write
+& $rsi validate .\demo
+```
+
+## JavaScript 실행 규칙
+
+한 작업에서 하나의 Boa 실행 컨텍스트를 공유합니다. 훅은 동기식이며, 각 훅에서 `false`를 반환하거나 `fail(message)` 또는 예외를 사용하면 중단됩니다. 설치 파일과 설정을 실제로 바꾸기 전에 모든 설치 훅이 성공해야 합니다.
+
+| 훅 | 시점 |
+| --- | --- |
+| `beforeInstall(ctx)` | 설치·복구 사전 검사 후 |
+| `afterModule(ctx)` | 선택한 모듈 하나를 임시 폴더에 준비한 뒤, 의존성 순서대로 호출 |
+| `afterInstall(ctx)` | 모든 파일 준비 후, 설치 경로에 반영하기 전 |
+| `beforeUninstall(ctx)` | 기존 파일을 제거하기 전. 파일 생성 불가 |
+
+`ctx`에는 `app`, `directory`, `modules`(ID 배열), `module`(현재 ID 또는 null), `os`, `arch`, `language`, `variables`, `upgrading`, `repairing`이 있습니다. `log(text)`는 진행 로그를 남깁니다. `writeFile(relativePath, text)`와 `writeIni(relativePath, sections)`는 임시 폴더에 UTF-8 파일을 만들고 관리 목록에 포함합니다. 기존 파일과 중복되는 경로는 거부합니다.
+
+Node.js의 `require`, 브라우저 DOM, 셸, 호스트 파일 시스템 API를 제공하지 않습니다. 반복 횟수·재귀 깊이·출력 크기를 제한합니다. JavaScript 엔진 자체는 강한 격리 경계가 아니므로 신뢰하는 프로젝트만 사용하세요.

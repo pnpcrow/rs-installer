@@ -1,0 +1,425 @@
+use anyhow::{Context, Result, ensure};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    #[schemars(range(min = 1, max = 1))]
+    pub format: u32,
+    #[serde(default = "korean")]
+    #[schemars(schema_with = "language_schema")]
+    pub wizard_language: String,
+    pub app: App,
+    pub theme: Theme,
+    /// Finish with install, finish. Only custom steps may repeat.
+    #[schemars(length(min = 3))]
+    pub steps: Vec<Step>,
+    /// Required modules and transitive dependencies are always included.
+    #[schemars(length(min = 1, max = 512))]
+    pub modules: Vec<Module>,
+    #[serde(default = "script_path")]
+    pub script: String,
+    #[serde(default)]
+    pub shortcuts: Vec<Shortcut>,
+    #[serde(default)]
+    pub registry: Vec<Registry>,
+    #[serde(default = "yes")]
+    pub register_uninstaller: bool,
+    #[serde(default)]
+    pub requirements: Requirements,
+}
+fn korean() -> String {
+    "ko".into()
+}
+fn language_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type":"string","enum":["ko","en"]})
+}
+fn yes() -> bool {
+    true
+}
+fn script_path() -> String {
+    "hooks.js".into()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    /// Stable identifier across upgrades. Use ASCII letters, digits, hyphen, dot and underscore.
+    pub id: String,
+    pub name: String,
+    /// Semantic version, for example 1.0.0.
+    pub version: String,
+    #[serde(default)]
+    pub publisher: String,
+    #[serde(default)]
+    pub description: String,
+    /// Relative to the current user's LocalAppData/Programs.
+    pub install_dir: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Requirements {
+    pub min_free_mb: u64,
+    pub tools: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Theme {
+    pub accent: String,
+    pub background: String,
+    pub foreground: String,
+    pub sidebar: String,
+    #[schemars(regex(pattern = r"^(sidebar|top|minimal)$"))]
+    pub layout: String,
+    #[schemars(range(max = 40))]
+    pub radius: u8,
+    pub font: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    #[schemars(regex(
+        pattern = r"^(welcome|license|components|directory|review|custom|install|finish)$"
+    ))]
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub next: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Module {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default = "yes")]
+    pub selected: bool,
+    #[serde(default)]
+    pub depends: Vec<String>,
+    /// Relative install path. File modules require a filename. Folder modules accept an empty string.
+    #[serde(default)]
+    pub target: String,
+    #[serde(flatten)]
+    pub source: Source,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Source {
+    Local {
+        path: String,
+    },
+    Download {
+        url: String,
+        #[schemars(regex(pattern = r"^[0-9a-fA-F]{64}$"))]
+        sha256: String,
+        #[serde(default)]
+        archive: bool,
+    },
+    Build {
+        url: String,
+        #[schemars(regex(pattern = r"^[0-9a-fA-F]{64}$"))]
+        sha256: String,
+        /// Each command is an argv array. The first item names an executable on PATH.
+        #[schemars(length(min = 1, max = 32))]
+        commands: Vec<Vec<String>>,
+        #[serde(default)]
+        work_dir: String,
+        output: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Shortcut {
+    pub name: String,
+    pub path: String,
+    #[schemars(regex(pattern = r"^(desktop|start_menu)$"))]
+    pub location: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Registry {
+    pub key: String,
+    pub name: String,
+    pub value: String,
+}
+
+pub const RECEIPT: &str = ".rsi-receipt.json";
+
+/// Apply Windows path rules even on a non-Windows authoring host.
+pub fn relative(raw: &str, allow_empty: bool) -> Result<PathBuf> {
+    if raw.is_empty() && allow_empty {
+        return Ok(PathBuf::new());
+    }
+    let mut result = PathBuf::new();
+    for part in raw.split(['/', '\\']) {
+        let lower = part.to_lowercase();
+        let stem = lower.split('.').next().unwrap().trim_end();
+        let device = matches!(
+            stem,
+            "nul" | "con" | "aux" | "prn" | "conin$" | "conout$" | "clock$"
+        ) || stem
+            .strip_prefix("com")
+            .or_else(|| stem.strip_prefix("lpt"))
+            .is_some_and(|d| d.chars().count() == 1 && "0123456789¹²³".contains(d));
+        ensure!(
+            !part.is_empty()
+                && !part.ends_with(['.', ' '])
+                && !device
+                && !part
+                    .chars()
+                    .any(|c| c.is_control() || "<>:\"|?*".contains(c))
+                && !matches!(lower.as_str(), ".rs-installer" | ".git" | RECEIPT)
+                && part.encode_utf16().count() <= 255,
+            "안전하지 않은 경로 / invalid path: {raw:?}"
+        );
+        result.push(part);
+    }
+    Ok(result)
+}
+
+pub fn reject_link(path: &Path) -> Result<()> {
+    let meta = path
+        .symlink_metadata()
+        .with_context(|| format!("경로 확인 실패: {}", path.display()))?;
+    ensure!(
+        !meta.is_symlink(),
+        "symlink not allowed: {}",
+        path.display()
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            meta.file_attributes() & 0x400 == 0,
+            "reparse point not allowed: {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+pub fn under(root: &Path, raw: &str) -> Result<PathBuf> {
+    let mut path = root.to_owned();
+    for part in relative(raw, false)?.iter() {
+        path.push(part);
+        if path.symlink_metadata().is_ok() {
+            reject_link(&path)?;
+        }
+    }
+    Ok(path)
+}
+
+pub fn id_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 96
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && relative(s, false).is_ok()
+}
+
+impl Project {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            matches!(self.wizard_language.as_str(), "ko" | "en"),
+            "wizard_language must be ko or en"
+        );
+        ensure!(self.format == 1, "지원하지 않는 프로젝트 버전");
+        ensure!(
+            id_ok(&self.app.id),
+            "app.id must be a safe ASCII identifier"
+        );
+        ensure!(!self.app.name.trim().is_empty(), "app.name required");
+        semver::Version::parse(&self.app.version)
+            .context("app.version must use SemVer, e.g. 1.0.0")?;
+        relative(&self.app.install_dir, false)?;
+        relative(&self.script, false)?;
+        ensure!(self.script.ends_with(".js"), "script must be a .js file");
+        let t = &self.theme;
+        for c in [&t.accent, &t.background, &t.foreground, &t.sidebar] {
+            ensure!(
+                c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid color: {c}"
+            );
+        }
+        ensure!(
+            matches!(t.layout.as_str(), "sidebar" | "top" | "minimal") && t.radius <= 40,
+            "invalid theme layout or radius"
+        );
+        let mut seen = HashSet::new();
+        ensure!(
+            self.steps.len() >= 3
+                && self.steps[self.steps.len() - 2].kind == "install"
+                && self.steps.last().unwrap().kind == "finish",
+            "설치 진행, 완료 페이지를 마지막 두 단계로 배치하세요."
+        );
+        for step in &self.steps {
+            ensure!(
+                matches!(
+                    step.kind.as_str(),
+                    "welcome"
+                        | "license"
+                        | "components"
+                        | "directory"
+                        | "review"
+                        | "custom"
+                        | "install"
+                        | "finish"
+                ),
+                "unknown step: {}",
+                step.kind
+            );
+            ensure!(
+                step.kind == "custom" || seen.insert(&step.kind),
+                "duplicate step: {}",
+                step.kind
+            );
+            ensure!(
+                step.kind != "license" || !step.body.trim().is_empty(),
+                "사용권 계약 본문이 비어 있습니다."
+            );
+        }
+        ensure!(
+            !self.modules.is_empty() && self.modules.len() <= 512,
+            "1..512 modules required"
+        );
+        let mut ids = HashSet::new();
+        for m in &self.modules {
+            ensure!(
+                id_ok(&m.id) && ids.insert(m.id.to_ascii_lowercase()),
+                "invalid or duplicate module id: {}",
+                m.id
+            );
+            relative(&m.target, true)?;
+            match &m.source {
+                Source::Local { path } => {
+                    relative(path, false)?;
+                }
+                _ => crate::remote::validate(m).with_context(|| format!("module {}", m.id))?,
+            }
+        }
+        self.resolve(Some(
+            &self
+                .modules
+                .iter()
+                .map(|m| m.id.clone())
+                .collect::<Vec<_>>(),
+        ))?;
+        for s in &self.shortcuts {
+            ensure!(
+                matches!(s.location.as_str(), "desktop" | "start_menu")
+                    && relative(&s.name, false)?.components().count() == 1,
+                "invalid shortcut"
+            );
+            relative(&s.path, false)?;
+        }
+        for r in &self.registry {
+            let key = r.key.to_ascii_lowercase();
+            ensure!(
+                key.starts_with("software\\")
+                    && !key.contains('/')
+                    && !key.contains("..")
+                    && !key.contains('\0')
+                    && !key.contains("\\uninstall\\")
+                    && !r.name.contains('\0')
+                    && !r.value.contains('\0'),
+                "use HKCU Software\\Vendor\\Product keys"
+            );
+        }
+        for tool in &self.requirements.tools {
+            ensure!(id_ok(tool), "expected a tool name on PATH: {tool}");
+        }
+        Ok(())
+    }
+
+    /// Topological order includes required modules and the transitive dependency set.
+    pub fn resolve(&self, ids: Option<&[String]>) -> Result<Vec<&Module>> {
+        fn visit<'a>(
+            p: &'a Project,
+            id: &str,
+            stack: &mut HashSet<String>,
+            out: &mut Vec<&'a Module>,
+        ) -> Result<()> {
+            if out.iter().any(|m| m.id == id) {
+                return Ok(());
+            }
+            ensure!(stack.insert(id.to_owned()), "circular dependency at {id}");
+            let m = p
+                .modules
+                .iter()
+                .find(|m| m.id == id)
+                .with_context(|| format!("unknown module: {id}"))?;
+            for dep in &m.depends {
+                visit(p, dep, stack, out)?;
+            }
+            stack.remove(id);
+            out.push(m);
+            Ok(())
+        }
+        let mut out = Vec::new();
+        let mut stack = HashSet::new();
+        for m in &self.modules {
+            if m.required || (ids.is_none() && m.selected) {
+                visit(self, &m.id, &mut stack, &mut out)?;
+            }
+        }
+        for id in ids.unwrap_or_default() {
+            visit(self, id, &mut stack, &mut out)?;
+        }
+        ensure!(!out.is_empty(), "하나 이상의 모듈을 선택하세요.");
+        Ok(out)
+    }
+
+    pub fn directory(&self) -> Result<PathBuf> {
+        Ok(data_home()?
+            .join("Programs")
+            .join(relative(&self.app.install_dir, false)?))
+    }
+}
+pub fn data_home() -> Result<PathBuf> {
+    Ok(std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("HOME"))
+        .context("missing LOCALAPPDATA")?
+        .into())
+}
+pub fn cache() -> Result<PathBuf> {
+    Ok(data_home()?.join("RSInstaller").join("cache"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn windows_names() {
+        for s in [
+            "",
+            "../x",
+            "a\\..\\x",
+            "C:\\x",
+            "/x",
+            "a:b",
+            "aux.txt",
+            "con",
+            "lpt1.exe",
+            "CONIN$",
+            "a//b",
+            "a. ",
+            "a/.RS-installer/k",
+            "a/.git/config",
+            ".rsi-receipt.json",
+            "\\\\server\\foo",
+        ] {
+            assert!(relative(s, false).is_err(), "{s}");
+        }
+        assert!(relative("bin/내 파일.txt", false).is_ok());
+    }
+}

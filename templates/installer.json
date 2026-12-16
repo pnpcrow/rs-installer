@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "wizard_language": "ko",
+  "app": {
+    "id": "my-app",
+    "name": "My App",
+    "version": "1.0.0",
+    "publisher": "My Studio",
+    "description": "설치할 구성 요소와 저장 위치를 선택하세요.",
+    "install_dir": "My App"
+  },
+  "theme": {
+    "accent": "#355DF3",
+    "background": "#FFFFFF",
+    "foreground": "#132039",
+    "sidebar": "#162963",
+    "layout": "sidebar",
+    "radius": 10,
+    "font": "Malgun Gothic"
+  },
+  "steps": [
+    {
+      "kind": "welcome",
+      "title": "{name} 설치를 시작합니다",
+      "body": "{description}\n\n계속하려면 다음을 눌러 주세요.",
+      "next": ""
+    },
+    {
+      "kind": "components",
+      "title": "구성 요소 선택",
+      "body": "설치할 모듈을 선택하세요. 필수 모듈은 함께 설치됩니다.",
+      "next": ""
+    },
+    {
+      "kind": "directory",
+      "title": "설치 위치 선택",
+      "body": "{name}을 설치할 폴더를 선택하세요.",
+      "next": ""
+    },
+    {
+      "kind": "review",
+      "title": "설치 준비 완료",
+      "body": "설치 위치와 선택한 모듈을 확인하세요.",
+      "next": "설치"
+    },
+    {
+      "kind": "install",
+      "title": "{name} 설치 중",
+      "body": "필요한 파일을 준비하고 있습니다.",
+      "next": ""
+    },
+    {
+      "kind": "finish",
+      "title": "설치가 완료되었습니다",
+      "body": "{name} {version}을 설치했습니다.\n{directory}",
+      "next": "닫기"
+    }
+  ],
+  "modules": [
+    {
+      "id": "core",
+      "name": "기본 프로그램",
+      "description": "실행에 필요한 기본 파일",
+      "required": true,
+      "selected": true,
+      "depends": [],
+      "target": "",
+      "kind": "local",
+      "path": "payload"
+    }
+  ],
+  "script": "hooks.js",
+  "shortcuts": [],
+  "registry": [],
+  "register_uninstaller": true,
+  "requirements": {
+    "min_free_mb": 0,
+    "tools": []
+  }
+}

@@ -1,3 +1,65 @@
-# rs-installer
+# RS Installer Studio
 
-Rust로 만드는 Windows 설치 패키지 제작 도구입니다. CLI와 그래픽 편집기가 하나의 프로젝트를 공유하고, 설치 시점에 필요한 모듈을 내려받거나 소스에서 빌드할 수 있도록 설계합니다.
+Windows x64용 설치 파일을 만드는 Rust 도구입니다. `rsi.exe` 하나에 프로젝트 편집기, 명령줄 도구, JavaScript 엔진, 설치 마법사가 들어 있습니다. 제작한 설치 파일은 별도 Node.js 설치 없이 실행됩니다.
+
+![테마와 단계별 문구를 편집하는 Studio](docs/studio.png)
+
+## 첫 프로젝트 만들기
+
+빌드 환경은 Windows 10/11 x64, Rust stable MSVC, Visual Studio C++ Build Tools와 Windows SDK입니다. 그래픽 화면은 Microsoft Edge WebView2 Runtime을 사용합니다. 로컬 서명에는 Windows PowerShell 5.1과 .NET Framework 4.8이 필요합니다.
+
+```powershell
+cargo build --release --locked
+$rsi = (Resolve-Path .\target\release\rsi.exe).Path
+& $rsi init .\demo --id dev.example.notes --name 'Notes'
+& $rsi studio .\demo
+```
+
+1. `demo\payload\`에 배포할 파일을 넣습니다. 생성된 `README.txt`는 예제 파일입니다.
+2. Studio에서 게시자와 버전을 입력하고, 모듈과 설치 단계를 편집합니다. 왼쪽 목록에서 단계를 끌어 순서를 바꿀 수 있습니다. 테마, 문구, 버튼, 스크립트를 수정한 뒤 미리 보기에서 흐름을 확인합니다.
+3. **검증**으로 구성과 스크립트 구문을 확인하고 **빌드**를 누릅니다. 결과는 `demo\dist\dev.example.notes-1.0.0-setup.exe`입니다. 빌드할 때마다 EXE에 Authenticode 서명을 적용하고 검증합니다.
+
+`rsi.exe`를 더블클릭하면 현재 폴더의 프로젝트를 열거나 `%LOCALAPPDATA%\RSInstaller\Projects\MyApp`에 시작용 프로젝트를 준비합니다. 영어 프로젝트는 `init`에 `--language en`을 추가합니다. 문구는 프로젝트에 저장되므로 언어 설정을 바꿔도 작성한 본문은 그대로 유지됩니다.
+
+## 설치 방식
+
+| 모듈 | 동작 | 예시 |
+| --- | --- | --- |
+| `local` | 작성 시 파일·폴더를 압축해 EXE에 포함 | 필수 실행 파일 |
+| `download` | 선택 시 HTTPS로 받고 SHA-256을 대조한 뒤 파일 또는 ZIP 설치 | 언어 팩, 모델, 선택 자료 |
+| `build` | 소스 ZIP을 검증하고 설치 PC에서 명시한 명령을 실행한 뒤 지정한 결과만 설치 | 네이티브 도구, 호스트별 빌드 |
+
+선택한 모듈의 의존성을 먼저 처리합니다. 다운로드는 해시별로 캐시합니다. `prefetch`로 입력을 준비한 뒤 `--offline`으로 설치할 수 있습니다. **소스 빌드 명령은 현재 사용자의 권한으로 실행됩니다.** 소스, 의존성, 명령을 신뢰할 수 있는 경우에만 동의하세요. [OTA와 소스 빌드 설정](docs/remote.md)에 설정 예제와 제한을 정리했습니다.
+
+## CLI로 자동화하기
+
+Studio와 CLI는 `installer.json`과 `hooks.js`를 공유합니다. 다음 예시는 PowerShell 7에서 실행합니다. AI 에이전트는 `schema`를 읽고 `apply`에 JSON을 전달한 뒤 `plan` 결과로 선택 모듈과 실행할 명령을 확인할 수 있습니다.
+
+```powershell
+& $rsi schema
+'{"app":{"version":"1.1.0","publisher":"Example"},"theme":{"accent":"#087E69"}}' | & $rsi apply .\demo
+& $rsi validate .\demo
+& $rsi plan .\demo
+$build = & $rsi --json build .\demo | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw '빌드 실패' }
+& $rsi verify $build.output --certificate-sha256 $build.signature.certificate_sha256
+```
+
+실제 설치, 상태 검사, 복구와 제거는 같은 EXE를 사용합니다. 테스트에는 전용 빈 폴더를 사용하세요. `repair`는 사용자가 수정한 관리 파일도 덮어씁니다.
+
+```powershell
+$dir = Join-Path $env:LOCALAPPDATA 'Programs\Notes'
+& $rsi install $build.output --silent --dir $dir --log .\install.jsonl
+& $rsi audit $dir
+& $rsi repair $build.output --silent --dir $dir
+& $rsi uninstall $build.output --silent --dir $dir
+```
+
+## 배포와 검증
+
+- **자체 서명**은 첫 빌드에서 프로젝트별 키를 `.rs-installer/signing.pfx.dpapi`에 생성하고 Windows 사용자 계정으로 보호합니다. 같은 프로젝트를 다시 빌드하면 키를 재사용합니다. 키 폴더를 공유하지 마세요.
+- **공개 배포**에는 신뢰된 코드 서명 인증서와 타임스탬프를 사용합니다. [서명 설정](docs/signing.md)에 `RSI_SIGN_THUMBPRINT`, `RSI_TIMESTAMP_URL`, `--require-trusted` 사용법이 있습니다. 자체 서명만으로 Windows 신뢰나 SmartScreen 통과가 보장되지는 않습니다.
+- **Studio 자체 설치 파일**은 저장소 루트에서 `.\examples\studio\build.ps1`로 만듭니다. 시작 메뉴 바로가기, 선택형 설명서, JS로 생성하는 INI 파일과 Windows 설치된 앱 등록을 포함합니다.
+- **자동 테스트**는 `cargo test --locked`로 실행합니다. 테스트용 루프백 서버와 임시 키를 사용해 실제 서명, 파일 변조, 오프라인 Cargo 빌드, 설치 충돌, 복구와 제거를 점검합니다. UI 테스트는 Playwright와 Chromium을 준비한 후 `node ui/studio.test.cjs`로 실행합니다.
+
+[프로젝트 형식과 CLI · JavaScript](docs/authoring.md) · [기능 조사와 현재 범위](docs/design.md) · [OTA 설정](docs/remote.md) · [서명 운영](docs/signing.md)

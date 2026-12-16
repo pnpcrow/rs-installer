@@ -1,0 +1,408 @@
+mod engine;
+mod hooks;
+mod integration;
+mod model;
+mod package;
+mod project;
+mod remote;
+mod sign;
+mod transaction;
+mod ui;
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Parser, Subcommand};
+use engine::{Operation, Options};
+use model::Project;
+use package::Bundle;
+use project::SourceProject;
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "RS Installer • Windows package editor and installer. JSON results on stdout."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Action>,
+    /// Require a locally trusted chain in addition to a valid signature
+    #[arg(long, global = true)]
+    require_trusted: bool,
+    /// Pin the Authenticode leaf certificate (hex SHA-256)
+    #[arg(long, global = true)]
+    certificate_sha256: Option<String>,
+    /// Append progress and the operation result to this JSONL file
+    #[arg(long, global = true)]
+    log: Option<PathBuf>,
+    /// Compact JSON output
+    #[arg(long, global = true)]
+    json: bool,
+}
+#[derive(Subcommand)]
+enum Action {
+    /// Create installer.json, hooks.js and a starter payload
+    Init {
+        root: PathBuf,
+        #[arg(long, default_value = "my-app")]
+        id: String,
+        #[arg(long, default_value = "My App")]
+        name: String,
+        #[arg(long,default_value="ko",value_parser=["en","ko"])]
+        language: String,
+    },
+    /// Open the visual editor
+    Studio { root: Option<PathBuf> },
+    /// Print the machine-readable project JSON Schema
+    Schema,
+    /// Read the project, optionally selecting a JSON Pointer
+    Get {
+        root: PathBuf,
+        pointer: Option<String>,
+    },
+    /// Replace a JSON Pointer with JSON or - for stdin
+    Set {
+        root: PathBuf,
+        pointer: String,
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Apply JSON Merge Patch from stdin
+    Apply { root: PathBuf },
+    /// Print script as JSON, or replace from stdin using --write
+    Script {
+        root: PathBuf,
+        #[arg(long)]
+        write: bool,
+    },
+    /// Check script syntax, files, dependencies and configuration
+    Validate { root: PathBuf },
+    /// Create and sign an executable under dist/
+    Build { root: PathBuf },
+    /// Compute a file SHA-256 for a module pin
+    Hash { path: PathBuf },
+    /// Check installed file hashes and report missing or modified files
+    Audit { dir: PathBuf },
+    /// Verify Authenticode integrity and read the embedded manifest
+    Verify { package: Option<PathBuf> },
+    /// Inspect module order, dependencies, commands and requirements without installing
+    Plan {
+        source: Option<PathBuf>,
+        #[command(flatten)]
+        options: Options,
+    },
+    /// Download and verify selected inputs without running build commands
+    Prefetch {
+        source: Option<PathBuf>,
+        #[command(flatten)]
+        options: Options,
+    },
+    /// Start the wizard, or use --silent for unattended installation
+    Install {
+        package: Option<PathBuf>,
+        #[command(flatten)]
+        options: Options,
+    },
+    /// Restore managed files using the exact installed package and selection
+    Repair {
+        package: Option<PathBuf>,
+        #[command(flatten)]
+        options: Options,
+    },
+    /// Remove managed files and settings, preserving changed and untracked files
+    Uninstall {
+        package: Option<PathBuf>,
+        #[command(flatten)]
+        options: Options,
+    },
+}
+fn merge(base: &mut Value, patch: Value) {
+    if let Value::Object(map) = patch {
+        if !base.is_object() {
+            *base = json!({});
+        }
+        for (key, v) in map {
+            if v.is_null() {
+                base.as_object_mut().unwrap().remove(&key);
+            } else {
+                merge(&mut base[&key], v);
+            }
+        }
+    } else {
+        *base = patch;
+    }
+}
+fn stdin() -> Result<String> {
+    let mut data = String::new();
+    io::stdin()
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_string(&mut data)?;
+    ensure!(data.len() <= 4 * 1024 * 1024, "input too large");
+    Ok(data.trim_start_matches('\u{feff}').into())
+}
+fn edit(root: &Path, patch: impl FnOnce(&mut Value) -> Result<()>) -> Result<Value> {
+    let src = SourceProject::load(root)?;
+    let mut value = serde_json::to_value(src.project)?;
+    patch(&mut value)?;
+    let p: Project = serde_json::from_value(value)?;
+    let script = project::read_text(&model::under(root, &p.script)?)?;
+    let updated = SourceProject { project: p, script };
+    updated.validate(Some(root))?;
+    project::save_json(&root.join(project::MANIFEST), &updated.project)?;
+    Ok(json!(updated.project))
+}
+
+fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Result<Value> {
+    let mut report = |percent: u8, msg: &str| -> Result<()> {
+        let item = json!({"percent":percent,"message":msg});
+        eprintln!("{item}");
+        if let Some(f) = log {
+            writeln!(f, "{item}")?;
+        }
+        Ok(())
+    };
+    let verify = |info: &Value| -> Result<()> {
+        ensure!(
+            !cli.require_trusted || info["trusted"] == true,
+            "untrusted signing certificate"
+        );
+        if let Some(pin) = &cli.certificate_sha256 {
+            ensure!(
+                info["certificate_sha256"] == pin.to_ascii_lowercase(),
+                "certificate fingerprint mismatch"
+            );
+        }
+        Ok(())
+    };
+    let open = |input: Option<PathBuf>| -> Result<Bundle> {
+        let path = if setup {
+            ensure!(input.is_none(), "setup always uses its embedded package");
+            exe.to_owned()
+        } else {
+            input.context("provide an installer .exe path")?
+        };
+        let bundle = Bundle::open(&path)?;
+        verify(&bundle.signature)?;
+        Ok(bundle)
+    };
+    let action = cli.command.unwrap_or_else(|| {
+        if setup {
+            Action::Install {
+                package: None,
+                options: Options::default(),
+            }
+        } else {
+            Action::Studio { root: None }
+        }
+    });
+    use Action::*;
+    if setup {
+        ensure!(
+            matches!(
+                action,
+                Verify { .. }
+                    | Plan { .. }
+                    | Prefetch { .. }
+                    | Install { .. }
+                    | Uninstall { .. }
+                    | Repair { .. }
+            ),
+            "authoring requires rsi.exe"
+        );
+    }
+    match action {
+        Init {
+            root,
+            id,
+            name,
+            language,
+        } => {
+            let src = project::init(&root, &id, &name, &language)?;
+            Ok(json!({"root":std::path::absolute(root)?,"project":src.project}))
+        }
+        Studio { root } => ui::studio(root),
+        Schema => Ok(serde_json::to_value(schemars::schema_for!(Project))?),
+        Audit { dir } => engine::audit(&dir),
+        Get { root, pointer } => {
+            let p = SourceProject::load(&root)?.project;
+            let data = json!(p);
+            Ok(data
+                .pointer(pointer.as_deref().unwrap_or(""))
+                .context("JSON pointer not found")?
+                .clone())
+        }
+        Set {
+            root,
+            pointer,
+            value,
+        } => edit(&root, |p| {
+            let data = if value == "-" { stdin()? } else { value };
+            *p.pointer_mut(&pointer).context("JSON pointer not found")? =
+                serde_json::from_str(&data)?;
+            Ok(())
+        }),
+        Apply { root } => edit(&root, |p| {
+            merge(p, serde_json::from_str(&stdin()?)?);
+            Ok(())
+        }),
+        Script { root, write } => {
+            let mut src = SourceProject::load(&root)?;
+            if write {
+                src.script = stdin()?;
+                hooks::validate(&src.script)?;
+                project::atomic(
+                    &model::under(&root, &src.project.script)?,
+                    src.script.as_bytes(),
+                )?;
+            }
+            Ok(json!(src.script))
+        }
+        Validate { root } => {
+            let src = SourceProject::load(&root)?;
+            src.validate(Some(&root))?;
+            Ok(json!({"valid":true,"app":src.project.app,"modules":src.project.modules.len()}))
+        }
+        Build { root } => {
+            let src = SourceProject::load(&root)?;
+            package::build(&root, &src, verify)
+        }
+        Hash { path } => Ok(json!({"sha256":package::digest(&path)?})),
+        Verify { package } => {
+            let b = open(package)?;
+            Ok(
+                json!({"signature":b.signature,"project":b.source.project,"sha256":package::digest(&b.exe)?}),
+            )
+        }
+        Plan { .. } | Prefetch { .. } => {
+            let fetch = matches!(action, Prefetch { .. });
+            let (path, opts) = match action {
+                Plan { source, options } | Prefetch { source, options } => (source, options),
+                _ => unreachable!(),
+            };
+            let p = if let Some(root) = path.as_ref().filter(|p| !setup && p.is_dir()) {
+                ensure!(
+                    !cli.require_trusted && cli.certificate_sha256.is_none(),
+                    "signature policy requires a built installer"
+                );
+                let src = SourceProject::load(root)?;
+                src.validate(Some(root))?;
+                src.project
+            } else {
+                open(path)?.source.project
+            };
+            if fetch {
+                engine::prefetch(&p, &opts, &mut report)
+            } else {
+                engine::plan(&p, &opts)
+            }
+        }
+        Install { .. } | Repair { .. } | Uninstall { .. } => {
+            let (op, package, opts) = match action {
+                Install { package, options } => (Operation::Install, package, options),
+                Repair { package, options } => (Operation::Repair, package, options),
+                Uninstall { package, options } => (Operation::Uninstall, package, options),
+                _ => unreachable!(),
+            };
+            let bundle = open(package)?;
+            let english = opts
+                .language
+                .as_ref()
+                .unwrap_or(&bundle.source.project.wizard_language)
+                == "en";
+            if !opts.silent {
+                if op == Operation::Install {
+                    return ui::wizard(bundle, opts, cli.log);
+                }
+                let dir = opts
+                    .dir
+                    .clone()
+                    .unwrap_or(bundle.source.project.directory()?);
+                let verb = if op == Operation::Repair {
+                    "복구"
+                } else {
+                    "제거"
+                };
+                let question = if english {
+                    let action = if op == Operation::Repair {
+                        "Repair"
+                    } else {
+                        "Uninstall"
+                    };
+                    format!(
+                        "{action} {}?\n{}",
+                        bundle.source.project.app.name,
+                        dir.display()
+                    )
+                } else {
+                    format!(
+                        "{}을(를) {verb}하시겠습니까?\n{}",
+                        bundle.source.project.app.name,
+                        dir.display()
+                    )
+                };
+                if !ui::confirm(&question) {
+                    bail!("취소했습니다.");
+                }
+            }
+            let result = engine::run(bundle, op, opts.clone(), &mut report)?;
+            if !opts.silent {
+                ui::notice(if english {
+                    "Operation completed."
+                } else {
+                    "작업을 완료했습니다."
+                });
+            }
+            Ok(result)
+        }
+    }
+}
+
+fn main() {
+    let exe = env::current_exe().expect("current executable");
+    let setup = package::is_setup(&exe).unwrap_or(false);
+    let cli = Cli::parse();
+    let compact = cli.json;
+    let notify = (!setup && cli.command.is_none())
+        || setup
+            && !env::args_os().any(|a| a == "--silent")
+            && matches!(
+                cli.command,
+                None | Some(
+                    Action::Install { .. } | Action::Repair { .. } | Action::Uninstall { .. }
+                )
+            );
+    let mut log = None;
+    let result = (|| -> Result<Value> {
+        if let Some(path) = &cli.log {
+            log = Some(fs::File::options().create(true).append(true).open(path)?);
+        }
+        dispatch(cli, &exe, setup, &mut log)
+    })();
+    let failed = result.is_err();
+    let value = match result {
+        Ok(data) => data,
+        Err(e) => {
+            let msg = format!("{e:#}");
+            if notify {
+                ui::notice(&msg);
+            }
+            json!({"error":msg})
+        }
+    };
+    if let Some(mut f) = log {
+        let _ = writeln!(f, "{value}");
+    }
+    if failed {
+        eprintln!("{value}");
+        std::process::exit(1);
+    }
+    if compact {
+        println!("{value}")
+    } else {
+        println!("{value:#}")
+    }
+}

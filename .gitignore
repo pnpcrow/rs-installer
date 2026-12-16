@@ -6,6 +6,9 @@ dist/
 *.key
 *.pem
 *.private
+*.dpapi
+/examples/studio/payload/rsi.exe
+/examples/studio/payload/docs/
 .env
 node_modules/
 .vs/

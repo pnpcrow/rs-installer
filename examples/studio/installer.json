@@ -1,0 +1,99 @@
+{
+  "format": 1,
+  "wizard_language": "ko",
+  "app": {
+    "id": "dev.pnpcrow.rs-installer",
+    "name": "RS Installer Studio",
+    "version": "0.1.0",
+    "publisher": "pnpcrow",
+    "description": "그래픽 편집기와 명령줄 도구로 설치 프로젝트를 만들고 서명된 Windows 설치 파일을 빌드하세요.",
+    "install_dir": "RS Installer Studio"
+  },
+  "theme": {
+    "accent": "#087E69",
+    "background": "#FFFFFF",
+    "foreground": "#142D28",
+    "sidebar": "#093C36",
+    "layout": "sidebar",
+    "radius": 8,
+    "font": "Malgun Gothic"
+  },
+  "steps": [
+    {
+      "kind": "welcome",
+      "title": "{name}",
+      "body": "{description}\n\n편집기에는 Microsoft Edge WebView2가 필요합니다.",
+      "next": ""
+    },
+    {
+      "kind": "components",
+      "title": "구성 요소 선택",
+      "body": "설치할 모듈을 선택하세요. 필수 모듈은 함께 설치됩니다.",
+      "next": ""
+    },
+    {
+      "kind": "directory",
+      "title": "설치 위치 선택",
+      "body": "{name}을 설치할 폴더를 선택하세요.",
+      "next": ""
+    },
+    {
+      "kind": "review",
+      "title": "설치 준비 완료",
+      "body": "설치 위치와 선택한 모듈을 확인하세요.",
+      "next": "설치"
+    },
+    {
+      "kind": "install",
+      "title": "{name} 설치 중",
+      "body": "필요한 파일을 준비하고 있습니다.",
+      "next": ""
+    },
+    {
+      "kind": "finish",
+      "title": "설치가 완료되었습니다",
+      "body": "시작 메뉴에서 {name}를 열거나 설치 폴더의 rsi.exe를 실행하세요.\n\n{directory}",
+      "next": "닫기"
+    }
+  ],
+  "modules": [
+    {
+      "id": "core",
+      "name": "Studio와 CLI",
+      "description": "프로젝트 편집, 패키지 빌드, 서명 및 설치 관리",
+      "required": true,
+      "selected": true,
+      "depends": [],
+      "target": "rsi.exe",
+      "kind": "local",
+      "path": "payload/rsi.exe"
+    },
+    {
+      "id": "guide",
+      "name": "사용 설명서",
+      "description": "CLI 안내, OTA 설정과 코드 서명 문서",
+      "required": false,
+      "selected": true,
+      "depends": [
+        "core"
+      ],
+      "target": "docs",
+      "kind": "local",
+      "path": "payload/docs"
+    }
+  ],
+  "script": "hooks.js",
+  "shortcuts": [
+    {
+      "name": "RS Installer Studio",
+      "path": "rsi.exe",
+      "location": "start_menu"
+    }
+  ],
+  "registry": [],
+  "register_uninstaller": true,
+  "requirements": {
+    "min_free_mb": 80,
+    "tools": []
+  }
+}

@@ -1,0 +1,570 @@
+//! Per-user Windows integration. Keep changes reversible until the rest of the
+//! installation (including the receipt) has succeeded.
+
+#[cfg(windows)]
+pub use platform::apply;
+
+#[cfg(not(windows))]
+pub struct Undo;
+
+#[cfg(not(windows))]
+impl Undo {
+    pub fn commit(self) {}
+}
+
+#[cfg(not(windows))]
+pub fn apply(
+    _: &std::path::Path,
+    old: Option<&crate::model::Project>,
+    new: Option<&crate::model::Project>,
+    _: &std::path::Path,
+) -> anyhow::Result<Undo> {
+    for p in old.into_iter().chain(new) {
+        anyhow::ensure!(
+            !p.register_uninstaller && p.registry.is_empty() && p.shortcuts.is_empty(),
+            "Registry and shortcut integration requires Windows"
+        );
+    }
+    Ok(Undo)
+}
+
+#[cfg(windows)]
+mod platform {
+    use crate::{
+        model::{Project, reject_link, relative, under},
+        transaction::Changes,
+    };
+    use anyhow::{Context, Result, bail, ensure};
+    use sha2::{Digest, Sha256};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        fs, io,
+        path::{Path, PathBuf},
+    };
+    use windows::{
+        Win32::{
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoTaskMemFree, CoUninitialize, IPersistFile,
+            },
+            UI::Shell::{
+                FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT,
+                SHGetKnownFolderPath, ShellLink,
+            },
+        },
+        core::{HSTRING, Interface},
+    };
+    use winreg::{RegKey, RegValue, enums::*, types::ToRegValue};
+
+    const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    const HASHES: &str = r"Software\RSInstaller\ShortcutHashes";
+
+    fn hkcu() -> RegKey {
+        RegKey::predef(HKEY_CURRENT_USER)
+    }
+
+    fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+    fn read(key: &str, name: &str) -> io::Result<Option<RegValue<'static>>> {
+        let Some(key) = optional(hkcu().open_subkey(key))? else {
+            return Ok(None);
+        };
+        optional(key.get_raw_value(name))
+    }
+    fn equals(current: &Option<RegValue<'static>>, expected: Option<&String>) -> bool {
+        current.as_ref() == expected.map(ToRegValue::to_reg_value).as_ref()
+    }
+    fn remove_if_empty(key: &str) -> io::Result<()> {
+        if let Some(handle) = optional(hkcu().open_subkey(key))? {
+            let info = handle.query_info()?;
+            if info.sub_keys == 0 && info.values == 0 {
+                hkcu().delete_subkey(key)?;
+            }
+        }
+        Ok(())
+    }
+
+    struct Write {
+        key: String,
+        name: String,
+        before: Option<String>,
+        after: Option<String>,
+        created: bool,
+    }
+
+    impl Write {
+        fn restore(&self) -> Result<()> {
+            ensure!(
+                equals(&read(&self.key, &self.name)?, self.after.as_ref()),
+                "Registry value changed during rollback"
+            );
+            let key = hkcu().open_subkey_with_flags(&self.key, KEY_SET_VALUE)?;
+            match &self.before {
+                Some(value) => key.set_value(&self.name, value)?,
+                None => key.delete_value(&self.name)?,
+            }
+            if self.created {
+                remove_if_empty(&self.key)?;
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    #[must_use = "commit integration changes after the install transaction succeeds"]
+    pub struct Undo {
+        writes: Vec<Write>,
+        links: Vec<Changes>,
+        // Drop after Changes so any new links moved back during rollback
+        // are cleaned up at their original temporary paths.
+        scratch: Vec<tempfile::TempPath>,
+        cleanup: BTreeSet<String>,
+    }
+
+    impl Undo {
+        /// Remove only exact matches. An upgrade must not overwrite changes
+        /// made by the user or by a separate installation.
+        fn write(
+            &mut self,
+            key: &str,
+            name: &str,
+            expected: Option<&String>,
+            new: Option<&String>,
+        ) -> Result<()> {
+            let current = read(key, name)?;
+            if current.is_some() && !equals(&current, expected) {
+                ensure!(new.is_none(), "Registry collision at HKCU\\{key} [{name}]");
+                return Ok(());
+            }
+            if equals(&current, new) {
+                return Ok(());
+            }
+            let created = if let Some(value) = new {
+                let (handle, state) = hkcu().create_subkey_with_flags(key, KEY_SET_VALUE)?;
+                if let Err(err) = handle.set_value(name, value) {
+                    if state == REG_CREATED_NEW_KEY {
+                        let _ = remove_if_empty(key);
+                    }
+                    return Err(err.into());
+                }
+                state == REG_CREATED_NEW_KEY
+            } else {
+                hkcu()
+                    .open_subkey_with_flags(key, KEY_SET_VALUE)?
+                    .delete_value(name)?;
+                if key == HASHES
+                    || key
+                        .strip_prefix(UNINSTALL)
+                        .is_some_and(|s| s.starts_with(r"\RSI-"))
+                {
+                    self.cleanup.insert(key.to_owned());
+                }
+                false
+            };
+            self.writes.push(Write {
+                key: key.into(),
+                name: name.into(),
+                before: current.and(expected.cloned()),
+                after: new.cloned(),
+                created,
+            });
+            Ok(())
+        }
+
+        pub fn commit(mut self) {
+            self.writes.clear();
+            for links in self.links.drain(..) {
+                links.commit();
+            }
+            for key in &self.cleanup {
+                if let Err(err) = remove_if_empty(key) {
+                    eprintln!("Cannot remove empty HKCU\\{key}: {err}");
+                }
+            }
+        }
+    }
+
+    impl Drop for Undo {
+        fn drop(&mut self) {
+            for entry in self.writes.iter().rev() {
+                if let Err(err) = entry.restore() {
+                    eprintln!(
+                        "Registry rollback HKCU\\{} [{}]: {err}",
+                        entry.key, entry.name
+                    );
+                }
+            }
+        }
+    }
+
+    type Registry = BTreeMap<(String, String), (String, String, String)>;
+
+    fn registry(
+        project: Option<&Project>,
+        directory: &Path,
+        maintenance: &Path,
+    ) -> Result<Registry> {
+        let mut map = Registry::new();
+        let Some(project) = project else {
+            return Ok(map);
+        };
+        let app = &project.app;
+        let dir = directory.to_str().context("Invalid installation path")?;
+        let mut insert = |key: &str, name: &str, value: String| -> Result<()> {
+            ensure!(
+                !value.contains('\0') && !key.contains('\0') && !name.contains('\0'),
+                "Invalid registry string"
+            );
+            let id = (key.to_lowercase(), name.to_lowercase());
+            ensure!(
+                map.insert(id, (key.into(), name.into(), value)).is_none(),
+                "Duplicate registry entry HKCU\\{key} [{name}]"
+            );
+            Ok(())
+        };
+        for entry in &project.registry {
+            let key = &entry.key;
+            ensure!(
+                !key.eq_ignore_ascii_case(HASHES) && key.split('\\').all(|part| !part.is_empty()),
+                "Reserved or invalid registry key: {key}"
+            );
+            let value = entry
+                .value
+                .replace("{name}", &app.name)
+                .replace("{version}", &app.version)
+                .replace("{directory}", dir);
+            insert(key, &entry.name, value)?;
+        }
+        if project.register_uninstaller {
+            let key = format!(r"{UNINSTALL}\RSI-{}", app.id);
+            let launcher = maintenance.to_str().context("Invalid maintenance path")?;
+            ensure!(
+                maintenance.is_absolute()
+                    && directory.is_absolute()
+                    && !launcher.contains('"')
+                    && !dir.contains('"'),
+                "Invalid uninstall command"
+            );
+            let command = format!(r#""{launcher}" uninstall --dir "{dir}""#);
+            for (name, value) in [
+                ("DisplayName", app.name.clone()),
+                ("DisplayVersion", app.version.clone()),
+                ("Publisher", app.publisher.clone()),
+                ("InstallLocation", dir.into()),
+                ("QuietUninstallString", format!("{command} --silent")),
+                ("UninstallString", command),
+            ] {
+                insert(&key, name, value)?;
+            }
+        }
+        Ok(map)
+    }
+
+    struct Apartment;
+    impl Apartment {
+        fn open() -> Result<Self> {
+            // SAFETY: paired on this same thread by Drop, including S_FALSE.
+            unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            }
+            Ok(Self)
+        }
+
+        fn folder(&self, location: &str) -> Result<PathBuf> {
+            let id = match location {
+                "desktop" => FOLDERID_Desktop,
+                "start_menu" => FOLDERID_Programs,
+                _ => bail!("Unsupported shortcut location: {location}"),
+            };
+            // SAFETY: the system supplies a NUL-terminated string which we
+            // copy to owned memory and release using the COM allocator.
+            unsafe {
+                let raw = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None)?;
+                let path = raw.to_string();
+                CoTaskMemFree(Some(raw.0.cast()));
+                Ok(PathBuf::from(path?))
+            }
+        }
+
+        fn create(&self, target: &Path, path: &Path) -> Result<()> {
+            let parent = target.parent().context("No shortcut target directory")?;
+            // SAFETY: the COM apartment outlives both interfaces, and all
+            // HSTRING arguments are live throughout each call.
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.SetPath(&HSTRING::from(target))?;
+                link.SetWorkingDirectory(&HSTRING::from(parent))?;
+                let persist: IPersistFile = link.cast()?;
+                persist.Save(&HSTRING::from(path), true)?;
+            }
+            Ok(())
+        }
+    }
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+
+    type Links = BTreeMap<String, (PathBuf, PathBuf)>;
+
+    fn links(
+        project: Option<&Project>,
+        directory: &Path,
+        com: &Apartment,
+        check: bool,
+    ) -> Result<Links> {
+        let mut map = Links::new();
+        for link in project.into_iter().flat_map(|p| &p.shortcuts) {
+            let folder = com.folder(&link.location)?;
+            let dest = folder.join(relative(&format!("{}.lnk", link.name), false)?);
+            ensure!(dest.parent() == Some(&folder), "Invalid shortcut name");
+            let target = under(directory, &link.path)?;
+            if check {
+                ensure!(
+                    target.is_file(),
+                    "Missing shortcut target: {}",
+                    target.display()
+                );
+            }
+            let id = dest.to_string_lossy().to_lowercase();
+            ensure!(
+                map.insert(id, (dest, target)).is_none(),
+                "Duplicate shortcut: {}",
+                link.name
+            );
+        }
+        Ok(map)
+    }
+
+    fn digest(path: &Path) -> Result<String> {
+        let mut hash = Sha256::new();
+        io::copy(&mut fs::File::open(path)?, &mut hash)?;
+        Ok(format!("{:x}", hash.finalize()))
+    }
+
+    fn shortcuts(
+        undo: &mut Undo,
+        directory: &Path,
+        old: Option<&Project>,
+        new: Option<&Project>,
+    ) -> Result<()> {
+        if old.into_iter().chain(new).all(|p| p.shortcuts.is_empty()) {
+            return Ok(());
+        }
+        let app = &new.or(old).context("Missing shortcut owner")?.app.id;
+        let com = Apartment::open()?;
+        let before = links(old, directory, &com, false)?;
+        let after = links(new, directory, &com, true)?;
+        update_links(
+            undo,
+            &com,
+            HASHES,
+            &format!("{app}\0{}", directory.to_string_lossy().to_lowercase()),
+            &before,
+            &after,
+        )
+    }
+
+    fn update_links(
+        undo: &mut Undo,
+        com: &Apartment,
+        hashes: &str,
+        owner: &str,
+        before: &Links,
+        after: &Links,
+    ) -> Result<()> {
+        for id in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+            let previous = before.get(id);
+            let next = after.get(id);
+            let (dest, target) = next.or(previous).unwrap();
+            let folder = dest.parent().context("No shortcut folder")?;
+            let identity = format!("{owner}\0{id}");
+            let key = format!("{:x}", Sha256::digest(identity));
+            let saved = if previous.is_some() {
+                optional(hkcu().open_subkey(hashes))?
+                    .map(|k| optional(k.get_value::<String, _>(&key)))
+                    .transpose()?
+                    .flatten()
+            } else {
+                None
+            };
+            let exists = optional(dest.symlink_metadata())?.is_some();
+            if exists {
+                reject_link(dest)?;
+                let owned =
+                    dest.is_file() && saved.is_some() && saved.as_ref() == Some(&digest(dest)?);
+                if !owned {
+                    ensure!(next.is_none(), "Shortcut collision: {}", dest.display());
+                    undo.write(hashes, &key, saved.as_ref(), None)?;
+                    continue;
+                }
+            }
+            let mut changes = Changes::new(folder)?;
+            if exists {
+                changes.remove(dest)?;
+            }
+            let hash = if next.is_some() {
+                let temp = tempfile::Builder::new()
+                    .suffix(".lnk")
+                    .tempfile_in(folder)?
+                    .into_temp_path();
+                com.create(target, &temp)?;
+                let hash = digest(&temp)?;
+                changes.add(&temp, dest)?;
+                undo.scratch.push(temp);
+                Some(hash)
+            } else {
+                None
+            };
+            undo.links.push(changes);
+            undo.write(hashes, &key, saved.as_ref(), hash.as_ref())?;
+        }
+        Ok(())
+    }
+
+    pub fn apply(
+        directory: &Path,
+        old: Option<&Project>,
+        new: Option<&Project>,
+        maintenance: &Path,
+    ) -> Result<Undo> {
+        let mut undo = Undo::default();
+        let before = registry(old, directory, maintenance)?;
+        let after = registry(new, directory, maintenance)?;
+        if let Some(p) = new.filter(|p| p.register_uninstaller)
+            && !old.is_some_and(|p| p.register_uninstaller)
+        {
+            let key = format!(r"{UNINSTALL}\RSI-{}", p.app.id);
+            ensure!(
+                optional(hkcu().open_subkey(&key))?.is_none(),
+                "Already registered in Windows: {}",
+                p.app.id
+            );
+        }
+        for id in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+            let previous = before.get(id);
+            let next = after.get(id);
+            let (key, name, _) = next.or(previous).unwrap();
+            undo.write(key, name, previous.map(|v| &v.2), next.map(|v| &v.2))?;
+        }
+        shortcuts(&mut undo, directory, old, new)?;
+        Ok(undo)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        // Keep all writes under a disposable, unique HKCU subkey. No user's
+        // Desktop, Start menu or installed-app list is touched by these tests.
+        struct TestKey(String);
+        impl TestKey {
+            fn create(root: &Path) -> Result<Self> {
+                let key = format!(
+                    r"Software\RSI-Test-{}",
+                    root.file_name().unwrap().to_string_lossy()
+                );
+                ensure!(
+                    hkcu().create_subkey(&key)?.1 == REG_CREATED_NEW_KEY,
+                    "Test key exists"
+                );
+                Ok(Self(key))
+            }
+        }
+        impl Drop for TestKey {
+            fn drop(&mut self) {
+                let _ = hkcu().delete_subkey(&self.0);
+            }
+        }
+
+        #[test]
+        fn registry_rollback_upgrade_and_modified_value() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let dir = root.path().join("테스트 앱");
+            let maintenance = root.path().join("RS Installer.exe");
+            let key = TestKey::create(root.path())?;
+            let mut p: Project = serde_json::from_str(include_str!("../templates/installer.json"))?;
+            p.shortcuts.clear();
+            p.registry = vec![crate::model::Registry {
+                key: key.0.clone(),
+                name: "App".into(),
+                value: "{name} {version} {directory}".into(),
+            }];
+            p.register_uninstaller = true;
+            let entries = registry(Some(&p), &dir, &maintenance)?;
+            let expected = format!(
+                r#""{}" uninstall --dir "{}" --silent"#,
+                maintenance.display(),
+                dir.display()
+            );
+            assert!(
+                entries
+                    .values()
+                    .any(|(_, name, value)| name == "QuietUninstallString" && *value == expected)
+            );
+
+            p.register_uninstaller = false;
+            drop(apply(&dir, None, Some(&p), &maintenance)?);
+            assert!(read(&key.0, "App")?.is_none());
+            apply(&dir, None, Some(&p), &maintenance)?.commit();
+            let first = format!("{} {} {}", p.app.name, p.app.version, dir.display());
+            let current = || hkcu().open_subkey(&key.0)?.get_value::<String, _>("App");
+            assert_eq!(current()?, first);
+            assert!(apply(&dir, None, Some(&p), &maintenance).is_err());
+            let mut update = p.clone();
+            update.app.version = "9.0.0".into();
+            {
+                let _rollback = apply(&dir, Some(&p), Some(&update), &maintenance)?;
+                assert!(current()?.contains("9.0.0"));
+            }
+            assert_eq!(current()?, first);
+            hkcu()
+                .open_subkey_with_flags(&key.0, KEY_SET_VALUE)?
+                .set_value("App", &"user edit")?;
+            assert!(apply(&dir, Some(&p), Some(&update), &maintenance).is_err());
+            apply(&dir, Some(&p), None, &maintenance)?.commit();
+            assert_eq!(current()?, "user edit");
+            Ok(())
+        }
+
+        #[test]
+        fn shell_link_rollback_and_modified_file() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let key = TestKey::create(root.path())?;
+            let target = root.path().join("대상 파일.txt");
+            let dest = root.path().join("example.lnk");
+            fs::write(&target, b"hello")?;
+            let com = Apartment::open()?;
+            let desired = Links::from([("example".into(), (dest.clone(), target))]);
+            let empty = Links::new();
+            let change = |before: &Links, after: &Links| -> Result<Undo> {
+                let mut undo = Undo::default();
+                update_links(&mut undo, &com, &key.0, "test", before, after)?;
+                Ok(undo)
+            };
+            drop(change(&empty, &desired)?);
+            assert!(!dest.exists());
+            assert_eq!(fs::read_dir(root.path())?.count(), 1);
+            change(&empty, &desired)?.commit();
+            let bytes = fs::read(&dest)?;
+            assert!(bytes.len() > 76);
+            drop(change(&desired, &empty)?);
+            assert_eq!(fs::read(&dest)?, bytes);
+            change(&desired, &empty)?.commit();
+            assert!(!dest.exists());
+            change(&empty, &desired)?.commit();
+            fs::write(&dest, b"user edit")?;
+            assert!(change(&desired, &desired).is_err());
+            change(&desired, &empty)?.commit();
+            assert_eq!(fs::read(dest)?, b"user edit");
+            assert_eq!(hkcu().open_subkey(&key.0)?.query_info()?.values, 0);
+            Ok(())
+        }
+    }
+}

@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "package_format": "msi",
+  "scope": "machine",
+  "wizard_language": "ko",
+  "app": {
+    "id": "dev.pnpcrow.rsi-service-example",
+    "name": "RS Installer Service Example",
+    "version": "1.0.0",
+    "publisher": "pnpcrow",
+    "description": "Windows 서비스 배포 예제",
+    "install_dir": "RS Installer Service Example"
+  },
+  "theme": {
+    "accent": "#087E69",
+    "background": "#FFFFFF",
+    "foreground": "#142D28",
+    "sidebar": "#093C36",
+    "layout": "sidebar",
+    "radius": 8,
+    "font": "Malgun Gothic"
+  },
+  "steps": [
+    { "kind": "welcome", "title": "{name}" },
+    { "kind": "install", "title": "{name} 설치 중" },
+    { "kind": "finish", "title": "설치를 마쳤습니다." }
+  ],
+  "modules": [
+    {
+      "id": "service",
+      "name": "예제 서비스",
+      "kind": "local",
+      "required": true,
+      "path": "payload/rsi-service-example.exe",
+      "target": "bin/rsi-service-example.exe"
+    }
+  ],
+  "services": [
+    {
+      "name": "RsiExampleService",
+      "display_name": "RS Installer Example Service",
+      "description": "수동으로 시작하며 중지 또는 시스템 종료 요청을 기다리는 예제입니다.",
+      "path": "bin/rsi-service-example.exe",
+      "account": "local_service",
+      "start": "manual",
+      "start_on_install": false
+    }
+  ],
+  "script": "hooks.js",
+  "register_uninstaller": true
+}

@@ -1,4 +1,4 @@
-//! Embedded Authenticode signatures on Windows PE installers.
+//! Authenticode signatures for Windows PE and Windows Installer packages.
 
 use anyhow::{Result, ensure};
 use std::{
@@ -101,17 +101,35 @@ mod windows {
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const FILE_SHARE_READ: u32 = 1;
 
-    pub fn sign(root: &Path, exe: &Path) -> Result<Value> {
-        let exe = std::path::absolute(exe)?;
+    // Only an MSI database may use the structured-storage SIP instead of the
+    // PE certificate table. Renaming an executable must not skip PE checks.
+    fn is_msi(path: &Path) -> bool {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
+    }
+
+    fn msi_signed(path: &Path) -> Result<bool> {
+        let package = msi::open(path).context("Invalid Windows Installer database")?;
         ensure!(
-            payload_end(&exe)? == exe.metadata()?.len(),
-            "Installer already signed"
+            package.package_type() == msi::PackageType::Installer,
+            "Expected Windows Installer package"
         );
+        Ok(package.has_digital_signature())
+    }
+
+    pub fn sign(root: &Path, installer: &Path) -> Result<Value> {
+        let installer = std::path::absolute(installer)?;
+        let signed = if is_msi(&installer) {
+            msi_signed(&installer)?
+        } else {
+            payload_end(&installer)? != installer.metadata()?.len()
+        };
+        ensure!(!signed, "Installer already signed");
         match (
             env::var_os("RSI_SIGN_THUMBPRINT"),
             env::var_os("RSI_TIMESTAMP_URL"),
         ) {
-            (None, None) => sign_local(root, &exe),
+            (None, None) => sign_local(root, &installer),
             (Some(thumb), Some(url)) => {
                 let thumb = thumb.to_str().context("Invalid certificate thumbprint")?;
                 let url = url.to_str().context("Invalid timestamp URL")?;
@@ -132,7 +150,7 @@ mod windows {
                     .args([
                         "sign", "/sha1", thumb, "/fd", "SHA256", "/tr", url, "/td", "SHA256",
                     ])
-                    .arg(&exe)
+                    .arg(&installer)
                     .output()
                     .context("Failed to start SignTool")?;
                 // Exit code 2 is a warning, including a failed timestamp.
@@ -143,7 +161,7 @@ mod windows {
                     String::from_utf8_lossy(&output.stderr),
                     String::from_utf8_lossy(&output.stdout)
                 );
-                let info = verify(&exe)?;
+                let info = verify(&installer)?;
                 ensure!(
                     info["trusted"] == true && info["timestamped"] == true,
                     "Release signing requires a trusted chain and a timestamp"
@@ -174,7 +192,7 @@ mod windows {
             .context("SignTool missing. Set RSI_SIGNTOOL")
     }
 
-    fn sign_local(root: &Path, exe: &Path) -> Result<Value> {
+    fn sign_local(root: &Path, installer: &Path) -> Result<Value> {
         let dir = std::path::absolute(root)?.join(".rs-installer");
         let key = dir.join("signing.pfx.dpapi");
         fs::create_dir_all(&dir)?;
@@ -201,7 +219,7 @@ mod windows {
             .creation_flags(CREATE_NO_WINDOW)
             .env("PSModulePath", shell.join("Modules"))
             .env("RSI_LOCAL_KEY_PATH", &key)
-            .env("RSI_SIGN_FILE", exe)
+            .env("RSI_SIGN_FILE", installer)
             .args([
                 "-NoLogo",
                 "-NoProfile",
@@ -217,7 +235,7 @@ mod windows {
             key.display(),
             String::from_utf8_lossy(&output.stderr)
         );
-        let info = verify(exe)?;
+        let info = verify(installer)?;
         ensure!(
             info["certificate_sha256"] == std::str::from_utf8(&output.stdout)?.trim(),
             "Unexpected signing certificate"
@@ -228,17 +246,21 @@ mod windows {
     /// A local, offline Authenticode policy check. A cryptographically valid
     /// signature by an untrusted self-signed leaf is explicitly distinguished
     /// from a trusted publisher. No other policy failures are tolerated.
-    pub fn verify(exe: &Path) -> Result<Value> {
-        let exe = std::path::absolute(exe)?;
+    pub fn verify(installer: &Path) -> Result<Value> {
+        let installer = std::path::absolute(installer)?;
         let mut file = fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
-            .open(&exe)?;
-        let end = payload_end(&exe)?;
-        let bytes = file.metadata()?.len() - end;
-        ensure!(bytes > 0, "Installer is unsigned");
-        check_certificate_table(&mut file, end, bytes)?;
-        let path: Vec<_> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+            .open(&installer)?;
+        if is_msi(&installer) {
+            ensure!(msi_signed(&installer)?, "Installer is unsigned");
+        } else {
+            let end = payload_end(&installer)?;
+            let bytes = file.metadata()?.len() - end;
+            ensure!(bytes > 0, "Installer is unsigned");
+            check_certificate_table(&mut file, end, bytes)?;
+        }
+        let path: Vec<_> = installer.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut subject = WINTRUST_FILE_INFO {
             cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
             pcwszFilePath: path.as_ptr(),
@@ -352,6 +374,67 @@ mod windows {
     mod tests {
         use super::*;
         use std::io::{Seek, SeekFrom, Write};
+
+        #[test]
+        fn signed_msi_protects_database_and_embedded_streams() -> Result<()> {
+            use msi::{Column, Insert, Package, PackageType, Update, Value};
+            let root = tempfile::tempdir()?;
+            let path = root.path().join("앱 [test].MSI");
+            let file = fs::File::create_new(&path)?;
+            let mut package = Package::create(PackageType::Installer, file)?;
+            package.create_table(
+                "Property",
+                vec![
+                    Column::build("Property").primary_key().string(72),
+                    Column::build("Value").string(255),
+                ],
+            )?;
+            package.insert_rows(Insert::into("Property").row(vec![
+                Value::from("ProductName"),
+                Value::from("RSI MSI Test Product"),
+            ]))?;
+            package
+                .write_stream("TestPayload")?
+                .write_all(&[0x42; 8192])?;
+            package.flush()?;
+            drop(package);
+            assert!(verify(&path).is_err());
+            let info = sign_local(root.path(), &path)?;
+            assert_eq!(info["trusted"], false);
+            assert_eq!(info["self_signed"], true);
+            assert!(
+                sign(root.path(), &path).is_err(),
+                "must not re-sign a package"
+            );
+
+            // Modify a real database entry and an embedded stream independently.
+            let original = fs::read(&path)?;
+            for change_property in [true, false] {
+                let mut package = msi::open_rw(&path)?;
+                if change_property {
+                    package.update_rows(
+                        Update::table("Property").set("Value", Value::from("Modified title")),
+                    )?;
+                } else {
+                    package
+                        .write_stream("TestPayload")?
+                        .write_all(&[0x43; 8192])?;
+                }
+                package.flush()?;
+                drop(package);
+                assert!(msi_signed(&path)?, "fixture signature stream disappeared");
+                assert!(verify(&path).is_err(), "MSI change accepted");
+                fs::write(&path, &original)?;
+            }
+            assert_eq!(verify(&path)?, info);
+
+            let exe = root.path().join("setup.exe");
+            fs::copy(env::current_exe()?, &exe)?;
+            assert_eq!(sign_local(root.path(), &exe)?, info);
+            fs::copy(&exe, &path)?;
+            assert!(verify(&path).is_err(), "renamed PE must not use MSI checks");
+            Ok(())
+        }
 
         #[test]
         fn signed_overlay_is_verified_and_project_key_reused() -> Result<()> {

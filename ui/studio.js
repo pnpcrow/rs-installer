@@ -16,6 +16,8 @@ const paths = {
   modules: 'M12 2 2.8 7.1v10L12 22l9.2-4.9v-10zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5',
   script: 'M7 6l-5 6 5 6m10-12 5 6-5 6M14 3l-4 18',
   project:'M3 6h9m4 0h5M3 18h4m4 0h10M12 4h4v4h-4zM7 16h4v4H7z',
+  services:'M4 3h16v7H4zM4 14h16v7H4zM7 6.5h1m-1 11h1M12 6.5h5m-5 11h5',
+  drivers:'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
   json:'M8 3H6q-1 0-1 2v5l-2 2 2 2v5q0 2 1 2h2m8-18h2q1 0 1 2v5l2 2-2 2v5q0 2-1 2h-2',
   save:'M4 3h13l4 4v14H3V3zM8 3v7h8V3M7 21v-7h10v7',
   undo:'M3 5v6h6M4 11c4-9 17-6 17 4 0 2-1 4-2 5',
@@ -362,6 +364,9 @@ function wizardAction(key, arg, el) {
 
 // Studio edits the same manifest as the CLI, preserving unedited fields.
 const tabs={design:'디자인',modules:'모듈',script:'스크립트',project:'프로젝트',json:'JSON'};
+const isMsi=()=>project.package_format==='msi';
+const isMachine=()=>isMsi() && project.scope==='machine';
+const installBase=()=>isMachine()?'%ProgramFiles%':'%LOCALAPPDATA%\\Programs';
 const presets=[
   ['코발트','#355DF3','#162963','#FFFFFF','#132039'],
   ['포레스트','#087F65','#12443D','#FCFFFD','#0F352C'],
@@ -381,18 +386,19 @@ function topbar() {
     <div class="divider"></div>
     ${button('save','save','저장','프로젝트 저장 (Ctrl+S)')}
     ${button('validate','validate','검증','프로젝트 및 스크립트 검증 (F7)')}
-    ${button('preview','play','미리 보기','설치 흐름 테스트 (F5)','outline')}
-    ${button('build','modules','빌드','저장 후 서명된 설치 파일 만들기 (Ctrl+B)','primary')}
+    ${isMsi()?button('preview','review','배포 요약','MSI 배포 요약 (F5)','outline'):
+      button('preview','play','미리 보기','설치 흐름 테스트 (F5)','outline')}
+    ${button('build','modules',isMsi()?'MSI 빌드':'빌드','저장 후 서명된 설치 파일 만들기 (Ctrl+B)','primary')}
   </header>`;
 }
 function rail() {
   return `<nav class="rail">${Object.entries(tabs).map(([id,label]) =>
-    `<button data-action="tab:${id}" class="${id===tab?'active':''}">${icon(id,21)}${label}</button>`).join('')}</nav>`;
+    `<button data-action="tab:${id}" class="${id===tab?'active':''}">${icon(id,21)}${isMsi()&&['design','script'].includes(id)?'EXE '+(id==='script'?'JS':label):label}</button>`).join('')}</nav>`;
 }
 function status() {
   return `<footer class="status">
     <span id="state"></span><span class="path" title="${h(host.root)}">${h(host.root)}</span>
-    <div class="spacer"></div>${icon('modules',14)} ${project.modules.length}개 모듈
+    <div class="spacer"></div>${icon('modules',14)} ${isMsi()?'MSI':'EXE'} · ${isMachine()?'모든 사용자':'현재 사용자'} · ${project.modules.length}개 모듈
     <button data-action="log">${icon('terminal',15)} 출력 ${icon(outputOpen?'down':'up',14)}</button>
   </footer>`;
 }
@@ -444,7 +450,7 @@ function previewFrame(index,id) {
 }
 function canvas() {
   return `<section class="canvas">
-    <div class="canvas-label">${icon('screen',16)}<span>설치 화면</span>${icon('right',13)}<b>${h(kinds[project.steps[page]?.kind])}</b>
+    <div class="canvas-label">${icon('screen',16)}<span>${isMsi()?'EXE 화면 · MSI에 포함되지 않음':'설치 화면'}</span>${icon('right',13)}<b>${h(kinds[project.steps[page]?.kind])}</b>
       <div class="spacer"></div><span class="size">820 × 540</span>
     </div>
     <div id="stage">${previewFrame(page,'canvas-view')}</div>
@@ -458,9 +464,9 @@ function ref(path) {
   const parts=path.split('.'), key=parts.pop();
   return [parts.reduce((o,k)=>o[k],project),key];
 }
-function field(path,label,type='text',hint='',choices={}) {
+function field(path,label,type='text',hint='',choices={},disabled=false) {
   const [obj,k]=ref(path), val=obj[k]??'';
-  const attr=`data-bind="${path}" aria-label="${h(label)}"`;
+  const attr=`data-bind="${path}" aria-label="${h(label)}" ${disabled?'disabled':''}`;
   if(type==='bool') return `<label class="checkbox"><input type="checkbox" ${attr} ${val?'checked':''}><span>${h(label)}</span></label>`;
   let input;
   if(type==='select') input=`<select ${attr}>${Object.entries(choices).map(([key,label])=>
@@ -504,23 +510,128 @@ function addRow(path,label,renderRow) {
   return `<div class="row"><h3>${label}</h3><div class="spacer"></div>${button('insert:'+path,'plus','추가')}</div>
     <div class="records">${project[path].map((_,i)=>`<div class="record">${renderRow(`${path}.${i}.`)}${button('delete:'+path+':'+i,'trash','','삭제','danger')}</div>`).join('')}</div>`;
 }
-function projectEditor() {
-  return `<div class="sheet"><div class="form">
-    <h2>프로젝트 설정</h2><small>${h(host.root)}</small>
-    <div class="cols">${field('app.name','제품 이름')+field('app.version','버전')+field('app.id','제품 ID')
-      +field('app.publisher','게시자')+field('app.install_dir','기본 경로 · %LOCALAPPDATA%\\Programs 하위')+field('script','스크립트 파일')}</div>
+const projectSections={
+  package:'패키지 형식', 'app-settings':'제품 정보', system:'Windows 설정', services:'시스템 서비스', drivers:'PnP 드라이버'
+};
+function projectNav() {
+  const icons={package:'modules','app-settings':'welcome',system:'project',services:'services',drivers:'drivers'};
+  return `<nav class="navigator project-nav">
+    <div class="heading"><strong>프로젝트 설정</strong></div>
+    <div class="nav-list">${Object.entries(projectSections).map(([id,label])=>
+      `<button data-action="section:${id}" class="nav-item${id==='package'?' selected':''}">${icon(icons[id],17)}${label}
+      ${['drivers','services'].includes(id)?`<span class="spacer"></span><span class="number">${project[id]?.length||0}</span>`:''}</button>`).join('')}
+    </div>
+  </nav>`;
+}
+function updateProjectNav() {
+  const sheet=$('.project-sheet');
+  if(!sheet) return;
+  let current='package';
+  for(const section of sheet.querySelectorAll('section')) {
+    if(section.getBoundingClientRect().top<=sheet.getBoundingClientRect().top+48) current=section.id;
+  }
+  if(sheet.scrollTop+sheet.clientHeight>=sheet.scrollHeight-1) current=sheet.dataset.target||'drivers';
+  else delete sheet.dataset.target;
+  for(const btn of document.querySelectorAll('.project-nav button')) {
+    btn.classList.toggle('selected',btn.dataset.action==='section:'+current);
+  }
+}
+function info(text,warning=false) {
+  return `<p class="hint${warning?' warning':''}">${icon(warning?'alert':'info',16)}<span>${h(text)}</span></p>`;
+}
+function msiIssues() {
+  const issues=[];
+  if(project.app.id.toLowerCase()==='my-app') issues.push('기본 제품 ID를 고유한 값으로 변경하세요. 같은 ID와 설치 범위로 만든 다른 MSI가 업그레이드 대상이 됩니다.');
+  if(project.modules.some(m=>m.kind!=='local')) issues.push('모듈에서 원격 다운로드와 소스 빌드 항목을 제거하거나 로컬 파일로 바꾸세요.');
+  if(project.steps.some(s=>s.kind==='license')) issues.push('EXE 디자인에서 사용권 계약 단계를 제거하거나 EXE로 빌드하세요.');
+  if(project.requirements.min_free_mb || project.requirements.tools.length) issues.push('Windows 설정에서 최소 여유 공간을 0으로 설정하고 필요한 도구 목록을 비우세요.');
+  if(!isMachine() && (project.services?.length||project.drivers?.length)) issues.push('서비스와 드라이버를 사용하려면 모든 사용자 범위를 선택하세요.');
+  return issues;
+}
+function packageOptions() {
+  return `<section id="package">
+    <h2>${projectSections.package}</h2><small>${h(host.root)}</small>
+    <div class="cols">${field('package_format','출력 형식','select','',{exe:'EXE · RS Installer',msi:'MSI · Windows Installer'})+
+      field('scope','설치 범위','select','',{user:'현재 사용자',machine:'모든 사용자 · 관리자 권한 필요'},!isMsi())}</div>
+    ${isMsi()?`
+      ${info('MSI는 로컬 파일을 Windows Installer로 배포합니다. EXE의 화면과 스크립트는 프로젝트에 보관되며 MSI 설치 시 실행되지 않습니다.')}
+      ${field('msi_ignore_script','사용자 지정 JavaScript 훅을 포함하지 않고 MSI 빌드','bool')}
+      <small>기본 예제 이외의 스크립트를 작성했다면 위 항목을 선택해 제외에 동의하세요.</small>
+      <div id="msi-issues">${msiIssues().map(text=>info(text,true)).join('')}</div>`:
+      info('EXE는 현재 사용자용으로 설치합니다. 모든 사용자에게 배포하거나 서비스를 등록하려면 MSI를 선택하세요.')}
+  </section>`;
+}
+function appSettings() {
+  return `<section id="app-settings">
+    <h2>${projectSections['app-settings']}</h2>
+    <div class="cols">${field('app.name','제품 이름')+field('app.version',isMsi()?'버전 · 최대 255.255.65535':'버전')+field('app.id','제품 ID')
+      +field('app.publisher','게시자')+field('app.install_dir','기본 경로 · '+installBase()+' 하위')+field('script','EXE 스크립트 파일')}</div>
     ${field('app.description','제품 설명','area')}
-    ${field('wizard_language','설치 마법사 언어','select','',{ko:'한국어',en:'English'})}
-    <small>기본 버튼과 안내 문구에 적용됩니다. 직접 입력한 제목, 본문, 버튼 문구와 모듈 이름은 그대로 표시됩니다.</small>
+    ${field('wizard_language',isMsi()?'제품 언어':'설치 마법사 언어','select','',{ko:'한국어',en:'English'})}
+    ${isMsi()?'':'<small>기본 버튼과 안내 문구에 적용됩니다. 직접 입력한 제목, 본문, 버튼 문구와 모듈 이름은 그대로 표시됩니다.</small>'}
+  </section>`;
+}
+function windowsSettings() {
+  return `<section id="system">
+    <h2>${projectSections.system}</h2>
     ${field('register_uninstaller','Windows 설치된 앱에 등록','bool')}
     <h3>설치 요구 사항</h3>
-    <div class="cols">${field('requirements.min_free_mb','최소 여유 공간 (MB)','number')
+    ${isMsi()?'<small>Windows Installer가 디스크 공간을 확인합니다. 추가 요구 사항은 EXE에서만 사용할 수 있습니다.</small>':''}
+    <div class="cols">${field('requirements.min_free_mb','최소 여유 공간 (MiB)','number')
       +field('requirements.tools','필요한 도구 (쉼표로 구분)','list','cargo, git')}</div>
     ${addRow('shortcuts','바로 가기',p=>field(p+'name','이름')+field(p+'path','설치된 파일')+
       field(p+'location','위치','select','',{desktop:'바탕 화면',start_menu:'시작 메뉴'}))}
-    ${addRow('registry','레지스트리 · HKCU',p=>field(p+'key','키','text','Software\\MyApp')+
+    ${addRow('registry','레지스트리 · '+(isMachine()?'HKLM':'HKCU'),p=>field(p+'key','키','text','Software\\MyApp')+
       field(p+'name','이름')+field(p+'value','문자열 값'))}
+  </section>`;
+}
+function serviceRow(p,service) {
+  return `<div class="cols">${field(p+'name','서비스 이름','text','NotesWorker')+field(p+'display_name','표시 이름','text','Notes Worker')}</div>
+    ${field(p+'path','설치 폴더 기준 서비스 실행 파일','text','bin/worker.exe')}
+    ${field(p+'description','설명')}
+    <div class="cols">${field(p+'account','실행 계정','select','',{local_service:'LocalService',network_service:'NetworkService'})+
+      field(p+'start','시작 유형','select','',{manual:'수동',auto:'자동',disabled:'사용 안 함'})}</div>
+    ${field(p+'start_on_install','설치할 때 서비스 시작','bool','',{},service.start==='disabled')}`;
+}
+function driverRow(p) {
+  return `${field(p+'id','드라이버 ID','text','notes-device')}
+    <div class="cols">${['inf','catalog'].map(key=>`<div class="pick">${field(p+key,key==='inf'?'INF 파일':'서명된 카탈로그','text',key==='inf'?'driver/device.inf':'driver/device.cat')}
+      ${button('pick-driver:'+p+key,'open','',key==='inf'?'INF 파일 선택':'카탈로그 선택','outline')}</div>`).join('')}</div>
+    ${field(p+'sha256','카탈로그 SHA-256','text','신뢰한 공급업체에서 받은 64자리 해시')}
+    ${field(p+'install','등록 시 일치하는 장치에도 설치 요청','bool')}`;
+}
+function machineSettings(path,title,help,row) {
+  const records=project[path]||[];
+  return `<section id="${path}">
+    <div class="row">${icon(path,20)}<h2>${projectSections[path]}</h2><div class="spacer"></div>
+      ${button('insert:'+path,'plus',title+' 추가',title+' 추가','outline',!isMachine())}</div>
+    ${!isMachine()?`<div class="row">${info('모든 사용자용 MSI에서 설정할 수 있습니다.',!!records.length)}
+      ${button('jump:package','up','형식 설정')}</div>`:`<small>${h(help)}</small>`}
+    ${records.map((record,i)=>`<div class="system-record">
+      <div class="row"><b>${title} ${i+1}</b><div class="spacer"></div>${button('delete:'+path+':'+i,'trash','삭제',title+' 삭제','danger')}</div>
+      ${row(`${path}.${i}.`,record)}
+    </div>`).join('')}
+  </section>`;
+}
+function projectEditor() {
+  return `${projectNav()}<div class="sheet project-sheet"><div class="form">
+    ${packageOptions()+appSettings()+windowsSettings()}
+    ${machineSettings('services','서비스','필수 로컬 모듈에 포함된 x64 Windows 서비스 실행 파일을 지정하세요. 일반 데스크톱 앱은 서비스로 사용할 수 없습니다.',serviceRow)}
+    ${machineSettings('drivers','드라이버','프로젝트 안의 전용 폴더에 INF와 CAT를 함께 넣으세요. MSI는 해당 폴더 전체를 배포합니다. 드라이버 저장소 등록은 관리자 권한으로 CLI에서 별도 적용하세요.',driverRow)}
   </div></div>`;
+}
+function msiSummary() {
+  resetWizard();
+  const rows=[
+    ['제품',project.app.name+' '+project.app.version],['범위',isMachine()?'모든 사용자 · 관리자 권한 필요':'현재 사용자'],
+    ['경로',installBase()+'\\'+project.app.install_dir],
+    ['기본 모듈',selection().map(m=>m.name).join(', ')||'없음'],
+    ['서비스',project.services?.map(s=>s.name).join(', ')||'없음'],
+    ['드라이버',project.drivers?.length?`${project.drivers.length}개 · CLI에서 별도 등록`:'없음']
+  ];
+  ask('MSI 배포 요약',`<dl class="msi-summary">${rows.map(([label,value])=>`<dt>${label}</dt><dd>${h(value)}</dd>`).join('')}</dl>
+    ${info('Windows Installer가 설치를 관리합니다. EXE 화면과 JavaScript 훅은 실행되지 않습니다.')}
+    ${msiIssues().map(s=>info(s,true)).join('')}`,'닫기');
 }
 function moduleEditor() {
   const m=project.modules[item];
@@ -530,8 +641,9 @@ function moduleEditor() {
     m.depends.includes(other.id)?'check':'plus',other.id,other.name,m.depends.includes(other.id)?'on':'')).join('');
   return `<div class="sheet"><div class="form">
     <h2>모듈 설정</h2>
+    ${isMsi()?info('MSI에는 로컬 파일만 포함할 수 있습니다. 서비스 실행 파일은 필수 모듈에 넣으세요.',m.kind!=='local'):''}
     <div class="cols">${field(p+'name','모듈 이름')+field(p+'id','모듈 ID')+
-      field(p+'kind','가져오는 방법','select','',sourceKinds)+field(p+'depends','의존 모듈 ID (쉼표로 구분)','list')}</div>
+      field(p+'kind','가져오는 방법','select','',sourceKinds,isMsi()&&m.kind==='local')+field(p+'depends','의존 모듈 ID (쉼표로 구분)','list')}</div>
     ${deps?`<div class="dependency-list">의존 모듈 선택 ${deps}</div>`:''}
     ${field(p+'description','설명')}
     <div class="row">${field(p+'required','필수 설치','bool')+field(p+'selected','기본 선택','bool')}</div>
@@ -555,7 +667,7 @@ function textEditor(isScript) {
   const text=isScript ? script : JSON.stringify(project,null,2);
   return `<section class="editor">
     <div class="heading">${icon(isScript?'script':'json')}${h(isScript?project.script:'installer.json')}
-      <div class="spacer"></div><small>${isScript?'JavaScript':'읽기 전용'}</small></div>
+      <div class="spacer"></div><small>${isScript?(isMsi()?'EXE 전용 · MSI에서는 실행되지 않음':'JavaScript'):'읽기 전용'}</small></div>
     <div class="source"><pre id="lines" aria-hidden="true"></pre>
       <pre id="ink" aria-hidden="true"></pre>
       <textarea id="code" aria-label="${isScript?'설치 스크립트':'프로젝트 JSON'}"
@@ -665,6 +777,8 @@ function render(keepScroll=true) {
   } else {
     app.innerHTML=studio();
     if(keepScroll) for(const [sel,top] of scroll) if($(sel)) $(sel).scrollTop=top;
+    $('.project-sheet')?.addEventListener('scroll',updateProjectNav);
+    updateProjectNav();
     updateCanvas();
     statusBar();
     updateLines();
@@ -790,6 +904,19 @@ function addModule() {
   project.modules.push({kind:'local',id:'module-'+n,name:(language()==='en'?'New module ':'새 모듈 ')+n,description:'',required:false,
     selected:true,depends:[],target:'',path:'payload'});
 }
+function insertRecord(path) {
+  const records=project[path] ??= [];
+  switch(path) {
+    case 'registry': records.push({key:'Software\\'+project.app.id,name:'',value:''});break;
+    case 'shortcuts': records.push({name:project.app.name,path:'',location:'start_menu'});break;
+    case 'services':
+      records.push({name:'',display_name:'',description:'',path:'',account:'local_service',start:'manual',start_on_install:false});
+      break;
+    case 'drivers':
+      records.push({id:'',inf:'',catalog:'',sha256:'',install:false});
+      break;
+  }
+}
 
 const actionNames={save:'저장',validate:'검증',build:'빌드'};
 let pending='';
@@ -810,10 +937,11 @@ function studioAction(key,arg,idx) {
       busy=key;
       pending=history[position];
       statusBar();
-      log(actionNames[key]+' 시작','',key!=='save');
+      log((key==='build'?(isMsi()?'MSI ':'EXE '):'')+actionNames[key]+' 시작','',key!=='save');
       send(key,{project,script});
       return;
     case 'preview':
+      if(isMsi()) return msiSummary();
       if(!project.steps.length) return notice('설치 단계를 추가하세요.');
       preview=true;
       resetWizard();
@@ -821,6 +949,10 @@ function studioAction(key,arg,idx) {
     case 'log':outputOpen=!outputOpen; return renderLog();
     case 'clear':output=[];return renderLog();
     case 'tab':tab=arg;resetWizard();return render(false);
+    case 'jump':case 'section':
+      $('.project-sheet').dataset.target=arg;
+      document.getElementById(arg).scrollIntoView({block:'start'});
+      return updateProjectNav();
     case 'choose':if(design) page=+arg; else item=+arg;break;
     case 'menu':break;
     case 'add-step':addStep(arg);break;
@@ -843,6 +975,8 @@ function studioAction(key,arg,idx) {
     case 'hook':return insertHook(arg);
     case 'pick-folder':case 'pick-file':
       picker='modules.'+item+'.path';return send('pick',{folder:key==='pick-folder'});
+    case 'pick-driver':
+      picker=arg;return send('pick',{folder:false});
     case 'dependency': {
       const id=project.modules[arg].id, selected=project.modules[item].depends;
       if(selected.includes(id)) selected.splice(selected.indexOf(id),1);
@@ -851,10 +985,7 @@ function studioAction(key,arg,idx) {
     }
     case 'command':project.modules[item].commands.push([]);break;
     case 'drop-command':project.modules[item].commands.splice(+arg,1);break;
-    case 'insert':
-      project[arg].push(arg==='registry'?{key:'Software\\'+project.app.id,name:'',value:''}:
-        {name:project.app.name,path:'',location:'start_menu'});
-      break;
+    case 'insert':insertRecord(arg);break;
     case 'delete':project[arg].splice(+idx,1);break;
     default:return;
   }
@@ -862,6 +993,11 @@ function studioAction(key,arg,idx) {
   resetWizard();
   render();
   if(key.startsWith('add-')) $('.nav-item.selected')?.scrollIntoView({block:'nearest'});
+  if(key==='insert') {
+    const first=$(`[data-bind^="${arg}.${project[arg].length-1}."]`);
+    first?.closest('.record,.system-record').scrollIntoView({block:'nearest'});
+    first?.focus({preventScroll:true});
+  }
 }
 
 document.addEventListener('click',e=>{
@@ -902,7 +1038,15 @@ document.addEventListener('input',e=>{
   const [obj,key]=ref(path);
   const value=el.dataset.list?el.value.split(',').map(s=>s.trim()).filter(Boolean):
     ['range','number'].includes(el.type)?Number(el.value):el.type==='checkbox'?el.checked:el.value;
+  if((key==='scope'&&value==='user') || (key==='package_format'&&value==='exe')) {
+    if(project.services?.length || project.drivers?.length) {
+      el.value=obj[key];
+      return notice('전체 사용자용 MSI에서만 서비스와 드라이버를 배포할 수 있습니다. 형식이나 범위를 변경하려면 서비스와 드라이버 항목을 먼저 삭제하세요.');
+    }
+    project.scope='user';
+  }
   if (key==='kind') changeSource(obj,value);
+  if(key==='start' && value==='disabled') obj.start_on_install=false;
   obj[key]=value;
   if(el.type==='range') el.nextElementSibling.textContent=value+' px';
   if(el.closest('.swatch')) {
@@ -920,7 +1064,10 @@ document.addEventListener('input',e=>{
     });
   }
   remember(path);
-  if(key==='kind'||key==='archive') return render();
+  if(['kind','archive','package_format','scope','start'].includes(key)) return render();
+  if((path.startsWith('requirements.') || path==='app.id') && $('#msi-issues')) {
+    $('#msi-issues').innerHTML=msiIssues().map(text=>info(text,true)).join('');
+  }
   updatePreview();
 });
 document.addEventListener('change',e=>{
@@ -995,7 +1142,7 @@ window.receive = data => {
     const partial=project.app.install_dir.replaceAll('/','\\');
     if (partial && host.directory?.endsWith(partial)) host.base=host.directory.slice(0,-partial.length);
     script=data.script||'';
-    tab='design';
+    tab=isMsi()?'project':'design';
     page=item=position=zoom=0;
     preview=menuOpen=outputOpen=false;
     output=[];

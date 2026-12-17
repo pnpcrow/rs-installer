@@ -7,6 +7,9 @@
 | 필드 | 사용법 |
 | --- | --- |
 | `format` | 현재 값은 `1` |
+| `package_format`, `scope` | 기본값 `exe`, `user`. [MSI](msi.md)는 `user`와 `machine` 지원. `init`에서 `--package-format`, `--scope`로 지정 |
+| `services`, `drivers` | 모든 사용자용 MSI의 [Win32 서비스](msi.md)와 [제조사 드라이버](drivers.md) 배열 |
+| `msi_ignore_script` | 사용자 지정 JS를 MSI에서 제외하는 데 동의하면 `true`. 기본값 `false` |
 | `app` | 고유한 `id`, 표시용 `name`, SemVer `version`, `publisher`, `description`, 기본 설치 하위 폴더 `install_dir` |
 | `wizard_language` | 기본 마법사 UI에 사용할 `ko` 또는 `en` |
 | `theme` | `accent`, `background`, `foreground`, `sidebar`는 #RRGGBB, `layout`은 `sidebar`·`top`·`minimal`, `radius`는 0–40, `font`는 설치 PC의 글꼴 |
@@ -16,7 +19,7 @@
 | `script` | UTF-8 JavaScript 파일. 기본값은 `hooks.js` |
 | `register_uninstaller` | Windows 설치된 앱 목록에 등록. 기본값은 `true` |
 | `shortcuts` | 예시 항목 `{"location":"start_menu","name":"Notes","path":"bin/notes.exe"}`. `desktop`도 지원 |
-| `registry` | 현재 사용자의 REG_SZ 값. 예시 항목 `{"key":"Software\\Example\\Notes","name":"Location","value":"{directory}"}` |
+| `registry` | 현재 사용자 HKCU 또는 모든 사용자용 MSI의 HKLM 문자열 값. 예시 항목 `{"key":"Software\\Example\\Notes","name":"Location","value":"{directory}"}` |
 
 단계는 `welcome`, `license`, `components`, `directory`, `review`, `custom`, `install`, `finish` 중에서 선택합니다. `custom`은 여러 개 둘 수 있습니다. 최소 한 개의 사전 단계 뒤에 `install`과 `finish`를 순서대로 둡니다. `license.body`에 사용권 전문을 넣으면 동의가 필요합니다. 문구에 `{name}`, `{version}`, `{publisher}`, `{description}`, `{directory}`를 쓸 수 있습니다. 레지스트리 값에서는 이름, 버전, 설치 경로를 지원합니다.
 
@@ -34,17 +37,20 @@
 | `rsi apply <폴더>` | stdin의 JSON Merge Patch 적용. 객체는 병합, 배열은 전체 교체, null은 필드 제거 |
 | `rsi script <폴더> [--write]` | 스크립트 읽기 또는 stdin으로 교체. 저장 전 JS 구문 확인 |
 | `rsi validate <폴더>` | 구문·파일·의존성·원격 설정 검사. 원격 주소에 연결하거나 훅을 실행하지 않음 |
-| `rsi plan <폴더 또는 EXE>` | 선택 결과, 의존 순서, 명령, 필수 도구와 동의 필요 여부 출력 |
+| `rsi plan <폴더 또는 EXE·MSI>` | 선택 결과, 의존 순서, 실행 명령, 관리자 권한 필요 여부와 서비스·드라이버 설정 출력 |
 | `rsi hash <파일>` | SHA-256 출력 |
 | `rsi prefetch <폴더 또는 EXE>` | 선택한 원격 입력만 검증해 캐시에 저장 |
-| `rsi build <폴더>` | 단일 EXE를 작성하고 서명. 검증이 끝난 결과만 dist에 게시 |
-| `rsi verify <EXE>` | 설치 파일 서명, 내장 프로젝트, 파일 SHA-256 확인 |
-| `rsi install <EXE>` | 마법사 실행. `--silent`로 UI 생략 |
-| `rsi audit <설치경로>` | 설치 기록과 비교한 `healthy`, `missing`, `changed` 확인. 파일 변경은 결과 데이터로 보고되므로 자동화에서는 `healthy` 값을 검사 |
-| `rsi repair <EXE>` | 같은 패키지와 기존 모듈 선택으로 관리 파일 복구 |
-| `rsi uninstall <EXE>` | 같은 패키지로 사용자 변경 파일을 남기며 제거 |
+| `rsi build <폴더>` | 단일 EXE 또는 MSI를 작성하고 서명. 검증이 끝난 결과만 dist에 게시 |
+| `rsi verify <EXE·MSI>` | 설치 파일 서명, 내장 프로젝트, 파일 SHA-256 확인 |
+| `rsi install <EXE·MSI>` | EXE 마법사 또는 Windows Installer 실행. `--silent`로 UI 생략 |
+| `rsi audit <설치경로>` | EXE 설치 기록과 비교한 `healthy`, `missing`, `changed` 확인. 자동화에서는 `healthy` 값을 검사 |
+| `rsi repair <EXE·MSI>` | EXE는 설치 기록에 따라 복구, MSI는 강제 복구 |
+| `rsi uninstall <EXE·MSI>` | EXE는 변경 파일을 남김. MSI는 수정한 관리 파일도 삭제할 수 있음 |
+| `rsi driver <폴더 또는 설치한 MSI> <id>` | INF·CAT 검증과 계획 출력. 관리자 권한에서 `--apply`로 적용 |
 
-생성한 설치 EXE 자체도 `install`, `repair`, `uninstall`, `plan`, `verify`, `prefetch`를 지원합니다. 이때 EXE 경로 인수는 생략합니다. Windows GUI 실행 파일의 종료 코드와 출력을 수집할 때는 프로세스가 끝날 때까지 기다리고 출력을 리디렉션하거나 `rsi.exe`로 호출하세요.
+### EXE 실행 옵션
+
+생성한 설치 EXE 자체도 `install`, `repair`, `uninstall`, `plan`, `verify`, `prefetch`를 지원합니다. 이때 EXE 경로 인수는 생략합니다. Windows GUI 실행 파일의 종료 코드와 출력을 수집할 때는 프로세스가 끝날 때까지 기다리고 출력을 리디렉션하거나 `rsi.exe`로 호출하세요. [MSI 명령과 옵션](msi.md)은 별도로 설명합니다.
 
 - `--modules a,b`는 기본 선택을 대체합니다. 필수 요소와 전이 의존성은 항상 추가합니다. 복구·제거는 설치 기록에 따릅니다.
 - `--dir 폴더`는 설치 경로를 지정합니다. 기본 경로를 변경한 경우 복구와 제거에도 같은 경로를 전달하세요.

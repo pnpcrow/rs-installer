@@ -180,6 +180,34 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .record .field,.pick .field {flex:1}
 .record {margin-bottom:10px}
 .pick input[data-command] {font-family:var(--mono)}
+.project-nav .nav-item {height:42px;color:#b4bdcc;padding:0 12px}
+.project-nav .nav-item>.i {display:block;cursor:inherit}
+.project-nav .nav-item.selected {color:var(--mint)}
+.project-sheet .form {margin:0 auto 125px;gap:0}
+.project-sheet section {padding:28px 0;display:grid;gap:14px}
+.project-sheet section+section {border-top:1px solid var(--line)}
+.project-sheet h2 {font-size:18px}
+.project-sheet h3 {font-size:14px;padding:0}
+.project-sheet h2+small {margin-top:-8px;user-select:text}
+.project-sheet select:disabled,.checkbox:has(input:disabled) {opacity:.62;cursor:default}
+.project-sheet .row>.i {color:var(--mint)}
+.project-sheet .records:empty,#msi-issues:empty {display:none}
+.project-sheet .row>.hint {flex:1}
+.project-sheet .system-record {display:grid;gap:12px;padding:12px 17px 18px;
+  background:#1b1e24;border:1px solid #343a45;border-radius:10px}
+.project-sheet .system-record>.row {border-bottom:1px solid var(--line);padding-bottom:8px}
+.project-sheet .system-record b {color:var(--mint)}
+.project-sheet .system-record input:not([type=checkbox]),.project-sheet .system-record select {background:#14171d}
+.project-sheet .system-record input[data-bind$=".sha256"] {font:13px var(--mono)}
+.hint {display:flex;align-items:flex-start;gap:9px;padding:12px 14px;border-radius:7px;
+  color:#b6ccc8;background:#1d302d;font-size:12px;line-height:1.65}
+.hint>.i {margin-top:2px;color:var(--mint)}
+.hint.warning {background:#362a21;color:#ffd8a3}
+.hint.warning .i {color:#ffbf76}
+.hint+.hint {margin-top:8px}
+.msi-summary {display:grid;grid-template-columns:86px minmax(0,1fr);gap:10px;margin-bottom:18px}
+.msi-summary dt {color:var(--dim)}
+.msi-summary dd {margin:0;user-select:text}
 .editor {flex:1;display:flex;flex-direction:column;min-width:0}
 .editor .heading {border-bottom:1px solid var(--line)}
 .source {display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:1;min-height:0}

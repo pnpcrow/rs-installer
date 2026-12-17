@@ -6,11 +6,76 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageFormat {
+    #[default]
+    Exe,
+    Msi,
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    #[default]
+    User,
+    Machine,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceStart {
+    #[default]
+    Manual,
+    Auto,
+    Disabled,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceAccount {
+    #[default]
+    LocalService,
+    NetworkService,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    pub name: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Installed path to a Win32 own-process service in a required local module.
+    pub path: String,
+    #[serde(default)]
+    pub start: ServiceStart,
+    #[serde(default)]
+    pub start_on_install: bool,
+    #[serde(default)]
+    pub account: ServiceAccount,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     #[schemars(range(min = 1, max = 1))]
     pub format: u32,
+    #[serde(default)]
+    pub package_format: PackageFormat,
+    #[serde(default)]
+    pub scope: Scope,
+    /// Explicitly allow a custom EXE script to be omitted from MSI.
+    #[serde(default)]
+    pub msi_ignore_script: bool,
+    #[serde(default)]
+    pub services: Vec<Service>,
+    #[serde(default)]
+    pub drivers: Vec<crate::driver::Driver>,
     #[serde(default = "korean")]
     #[schemars(schema_with = "language_schema")]
     pub wizard_language: String,
@@ -332,11 +397,25 @@ impl Project {
                     && !key.contains("\\uninstall\\")
                     && !r.name.contains('\0')
                     && !r.value.contains('\0'),
-                "use HKCU Software\\Vendor\\Product keys"
+                "use Software\\Vendor\\Product keys relative to the selected registry root"
             );
         }
         for tool in &self.requirements.tools {
             ensure!(id_ok(tool), "expected a tool name on PATH: {tool}");
+        }
+        if self.package_format == PackageFormat::Exe {
+            ensure!(
+                self.scope == Scope::User,
+                "machine scope requires package_format=msi"
+            );
+        }
+        ensure!(
+            self.scope == Scope::Machine || (self.services.is_empty() && self.drivers.is_empty()),
+            "services and drivers require a machine MSI"
+        );
+        if self.package_format == PackageFormat::Msi {
+            crate::native_msi::validate(self)?;
+            crate::driver::validate(&self.drivers)?;
         }
         Ok(())
     }
@@ -380,6 +459,23 @@ impl Project {
     }
 
     pub fn directory(&self) -> Result<PathBuf> {
+        #[cfg(windows)]
+        if self.package_format == PackageFormat::Msi {
+            use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramFilesX64};
+            let base = if self.scope == Scope::Machine {
+                crate::integration::known_folder(FOLDERID_ProgramFilesX64)?
+            } else {
+                crate::integration::known_folder(FOLDERID_LocalAppData)?.join("Programs")
+            };
+            return Ok(base.join(relative(&self.app.install_dir, false)?));
+        }
+        #[cfg(not(windows))]
+        if self.scope == Scope::Machine {
+            let base = std::env::var_os("ProgramW6432")
+                .or_else(|| std::env::var_os("ProgramFiles"))
+                .context("missing Program Files path")?;
+            return Ok(PathBuf::from(base).join(relative(&self.app.install_dir, false)?));
+        }
         Ok(data_home()?
             .join("Programs")
             .join(relative(&self.app.install_dir, false)?))

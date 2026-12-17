@@ -1,7 +1,11 @@
+mod driver;
 mod engine;
 mod hooks;
 mod integration;
+#[cfg(windows)]
+mod locked;
 mod model;
+mod native_msi;
 mod package;
 mod project;
 mod remote;
@@ -48,12 +52,16 @@ enum Action {
     /// Create installer.json, hooks.js and a starter payload
     Init {
         root: PathBuf,
-        #[arg(long, default_value = "my-app")]
-        id: String,
+        #[arg(long)]
+        id: Option<String>,
         #[arg(long, default_value = "My App")]
         name: String,
         #[arg(long,default_value="ko",value_parser=["en","ko"])]
         language: String,
+        #[arg(long, value_enum, default_value = "exe")]
+        package_format: model::PackageFormat,
+        #[arg(long, value_enum, default_value = "user")]
+        scope: model::Scope,
     },
     /// Open the visual editor
     Studio { root: Option<PathBuf> },
@@ -81,11 +89,18 @@ enum Action {
     },
     /// Check script syntax, files, dependencies and configuration
     Validate { root: PathBuf },
-    /// Create and sign an executable under dist/
+    /// Create and sign the project's EXE or MSI under dist/
     Build { root: PathBuf },
+    /// Inspect one vendor driver. --apply explicitly invokes PnPUtil as administrator
+    Driver {
+        source: PathBuf,
+        id: String,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Compute a file SHA-256 for a module pin
     Hash { path: PathBuf },
-    /// Check installed file hashes and report missing or modified files
+    /// Check installed EXE project file hashes and report missing or modified files
     Audit { dir: PathBuf },
     /// Verify Authenticode integrity and read the embedded manifest
     Verify { package: Option<PathBuf> },
@@ -107,13 +122,13 @@ enum Action {
         #[command(flatten)]
         options: Options,
     },
-    /// Restore managed files using the exact installed package and selection
+    /// Restore managed files from the original EXE or force Windows Installer repair
     Repair {
         package: Option<PathBuf>,
         #[command(flatten)]
         options: Options,
     },
-    /// Remove managed files and settings, preserving changed and untracked files
+    /// Remove managed files and settings. MSI can delete modified managed files
     Uninstall {
         package: Option<PathBuf>,
         #[command(flatten)]
@@ -220,11 +235,24 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
             id,
             name,
             language,
+            package_format,
+            scope,
         } => {
-            let src = project::init(&root, &id, &name, &language)?;
+            let id = id.unwrap_or_else(|| match package_format {
+                model::PackageFormat::Msi => format!("app.{}", uuid::Uuid::new_v4().simple()),
+                model::PackageFormat::Exe => "my-app".into(),
+            });
+            let src = project::init_for(&root, &id, &name, &language, package_format, scope)?;
             Ok(json!({"root":std::path::absolute(root)?,"project":src.project}))
         }
         Studio { root } => ui::studio(root),
+        Driver { source, id, apply } => {
+            ensure!(
+                !source.is_dir() || (!cli.require_trusted && cli.certificate_sha256.is_none()),
+                "signature policy requires an MSI"
+            );
+            native_msi::run_driver(&source, &id, apply, verify)
+        }
         Schema => Ok(serde_json::to_value(schemars::schema_for!(Project))?),
         Audit { dir } => engine::audit(&dir),
         Get { root, pointer } => {
@@ -264,7 +292,11 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
         Validate { root } => {
             let src = SourceProject::load(&root)?;
             src.validate(Some(&root))?;
-            Ok(json!({"valid":true,"app":src.project.app,"modules":src.project.modules.len()}))
+            Ok(
+                json!({"valid":true,"app":src.project.app,"modules":src.project.modules.len(),
+                "scope":src.project.scope,"package_format":src.project.package_format,
+                "services":src.project.services.len(),"drivers":src.project.drivers.len()}),
+            )
         }
         Build { root } => {
             let src = SourceProject::load(&root)?;
@@ -272,6 +304,14 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
         }
         Hash { path } => Ok(json!({"sha256":package::digest(&path)?})),
         Verify { package } => {
+            if let Some(path) = package
+                .as_ref()
+                .filter(|path| !setup && native_msi::is_msi(path))
+            {
+                let bundle = native_msi::read(path)?;
+                verify(&bundle.signature)?;
+                return bundle.describe();
+            }
             let b = open(package)?;
             Ok(
                 json!({"signature":b.signature,"project":b.source.project,"sha256":package::digest(&b.exe)?}),
@@ -291,10 +331,21 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 let src = SourceProject::load(root)?;
                 src.validate(Some(root))?;
                 src.project
+            } else if let Some(path) = path
+                .as_ref()
+                .filter(|path| !setup && native_msi::is_msi(path))
+            {
+                let bundle = native_msi::read(path)?;
+                verify(&bundle.signature)?;
+                bundle.project
             } else {
                 open(path)?.source.project
             };
             if fetch {
+                ensure!(
+                    p.package_format == model::PackageFormat::Exe,
+                    "MSI embeds its local payload"
+                );
                 engine::prefetch(&p, &opts, &mut report)
             } else {
                 engine::plan(&p, &opts)
@@ -307,6 +358,14 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 Uninstall { package, options } => (Operation::Uninstall, package, options),
                 _ => unreachable!(),
             };
+            if let Some(path) = package
+                .as_ref()
+                .filter(|path| !setup && native_msi::is_msi(path))
+            {
+                let bundle = native_msi::read(path)?;
+                verify(&bundle.signature)?;
+                return native_msi::run(&bundle, op, &opts);
+            }
             let bundle = open(package)?;
             let english = opts
                 .language

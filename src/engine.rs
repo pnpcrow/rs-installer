@@ -140,12 +140,19 @@ fn check_requirements(project: &Project, parent: &Path) -> Result<()> {
 }
 
 pub fn plan(p: &Project, opts: &Options) -> Result<Value> {
+    if p.package_format == model::PackageFormat::Msi {
+        crate::native_msi::check_options(opts)?;
+    }
     let modules = p.resolve(opts.modules.as_deref())?;
     let build = modules
         .iter()
         .any(|m| matches!(m.source, Source::Build { .. }));
     Ok(
         json!({"app":p.app,"directory":opts.dir.clone().unwrap_or(p.directory()?),
+        "package_format":p.package_format,"scope":p.scope,"services":p.services,"drivers":p.drivers,
+        "requires_admin":p.scope==model::Scope::Machine,
+        "runs_script":p.package_format==model::PackageFormat::Exe,
+        "driver_application":"separate",
         "modules":modules,"requirements":p.requirements,"requires_build_consent":build,
         "requires_license":p.steps.iter().any(|s|s.kind=="license"),"shortcuts":p.shortcuts,"registry":p.registry,
         "register_uninstaller":p.register_uninstaller}),

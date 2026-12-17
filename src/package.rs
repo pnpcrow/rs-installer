@@ -103,6 +103,10 @@ impl Bundle {
             "package metadata too large"
         );
         let source: SourceProject = serde_json::from_slice(&config)?;
+        ensure!(
+            source.project.package_format == crate::model::PackageFormat::Exe,
+            "expected an EXE project"
+        );
         source.validate(None)?;
         Ok(Self {
             source,
@@ -191,6 +195,9 @@ pub fn build(
     policy: impl FnOnce(&Value) -> Result<()>,
 ) -> Result<Value> {
     src.validate(Some(root))?;
+    if src.project.package_format == crate::model::PackageFormat::Msi {
+        return crate::native_msi::build(root, &src.project, policy);
+    }
     let dist = root.join("dist");
     fs::create_dir_all(&dist)?;
     reject_link(&dist)?;

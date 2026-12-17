@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "package_format": "msi",
+  "scope": "user",
+  "wizard_language": "ko",
+  "app": {
+    "id": "dev.pnpcrow.rs-studio-msi",
+    "name": "RS Installer Studio MSI",
+    "version": "0.2.0",
+    "publisher": "pnpcrow",
+    "description": "그래픽 편집기와 명령줄 도구로 Windows 설치 프로젝트를 만들고 배포합니다.",
+    "install_dir": "RS Installer Studio MSI"
+  },
+  "theme": {
+    "accent": "#087E69",
+    "background": "#FFFFFF",
+    "foreground": "#142D28",
+    "sidebar": "#093C36",
+    "layout": "sidebar",
+    "radius": 8,
+    "font": "Malgun Gothic"
+  },
+  "steps": [
+    { "kind": "welcome", "title": "{name}" },
+    { "kind": "install", "title": "{name} 설치 중" },
+    { "kind": "finish", "title": "설치를 마쳤습니다." }
+  ],
+  "modules": [
+    {
+      "id": "core",
+      "name": "Studio와 CLI",
+      "description": "프로젝트 편집, 설치 파일 빌드 및 서명 도구",
+      "required": true,
+      "kind": "local",
+      "path": "payload/rsi.exe",
+      "target": "rsi.exe"
+    },
+    {
+      "id": "guide",
+      "name": "사용 설명서",
+      "description": "CLI 사용법, OTA 설정과 코드 서명 안내",
+      "required": false,
+      "selected": true,
+      "depends": ["core"],
+      "kind": "local",
+      "path": "payload/docs",
+      "target": "docs"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "RS Installer Studio MSI",
+      "path": "rsi.exe",
+      "location": "start_menu"
+    }
+  ],
+  "script": "hooks.js",
+  "register_uninstaller": true
+}

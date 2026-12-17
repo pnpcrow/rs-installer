@@ -50,7 +50,7 @@ try {
     if ($signature.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
         throw "Signing failed: $($signature.StatusMessage)"
     }
-    # The Rust host independently verifies the PE and compares this fingerprint.
+    # The Rust host independently verifies the package and compares this fingerprint.
     [BitConverter]::ToString([SHA256]::Create().ComputeHash($cert.RawData)).Replace('-', '').ToLowerInvariant()
 } finally {
     if ($pfx) { [Array]::Clear($pfx, 0, $pfx.Length) }

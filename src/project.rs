@@ -1,4 +1,4 @@
-use crate::model::{Project, Source, reject_link, relative, under};
+use crate::model::{PackageFormat, Project, Scope, Source, reject_link, relative, under};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -34,7 +34,19 @@ pub fn save_json(path: &Path, v: &impl Serialize) -> Result<()> {
 }
 
 pub fn init(root: &Path, id: &str, name: &str, language: &str) -> Result<SourceProject> {
+    init_for(root, id, name, language, PackageFormat::Exe, Scope::User)
+}
+pub fn init_for(
+    root: &Path,
+    id: &str,
+    name: &str,
+    language: &str,
+    package_format: PackageFormat,
+    scope: Scope,
+) -> Result<SourceProject> {
     let mut p: Project = serde_json::from_str(TEMPLATE)?;
+    p.package_format = package_format;
+    p.scope = scope;
     p.app.id = id.into();
     p.app.name = name.into();
     p.app.install_dir = name.into();
@@ -57,7 +69,9 @@ pub fn init(root: &Path, id: &str, name: &str, language: &str) -> Result<SourceP
     reject_link(root)?;
     let source = SourceProject {
         project: p,
-        script: if language == "en" {
+        script: if package_format == PackageFormat::Msi {
+            ""
+        } else if language == "en" {
             include_str!("../templates/hooks.en.js")
         } else {
             SCRIPT
@@ -105,7 +119,19 @@ impl SourceProject {
     }
     pub fn validate(&self, root: Option<&Path>) -> Result<()> {
         self.project.validate()?;
-        crate::hooks::validate(&self.script)?;
+        if self.project.package_format == PackageFormat::Msi {
+            let script = self.script.replace("\r\n", "\n");
+            ensure!(
+                self.project.msi_ignore_script
+                    || script.trim().is_empty()
+                    || [SCRIPT, include_str!("../templates/hooks.en.js")]
+                        .iter()
+                        .any(|s| s.replace("\r\n", "\n").trim() == script.trim()),
+                "MSI does not run JS. Set msi_ignore_script=true to explicitly omit custom hooks."
+            );
+        } else {
+            crate::hooks::validate(&self.script)?;
+        }
         if let Some(root) = root {
             for m in &self.project.modules {
                 if let Source::Local { path } = &m.source {
@@ -126,6 +152,10 @@ impl SourceProject {
                     })?;
                     ensure!(found, "empty local module: {}", m.id);
                 }
+            }
+            if self.project.package_format == PackageFormat::Msi {
+                crate::driver::check(root, &self.project.drivers)?;
+                crate::native_msi::check_inputs(root, &self.project)?;
             }
         }
         Ok(())

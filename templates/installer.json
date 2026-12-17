@@ -1,5 +1,10 @@
 {
   "format": 1,
+  "package_format": "exe",
+  "scope": "user",
+  "msi_ignore_script": false,
+  "services": [],
+  "drivers": [],
   "wizard_language": "ko",
   "app": {
     "id": "my-app",

@@ -1,0 +1,334 @@
+//! Native x64 Windows Installer packages. No nested EXE or elevated script actions.
+mod runtime;
+mod tables;
+
+pub use runtime::{check_options, is_msi, read, run, run_driver};
+
+use crate::{
+    model::{Project, Scope, ServiceStart, Source, id_ok, reject_link, relative, under},
+    package::digest,
+    project::walk,
+    sign,
+};
+use anyhow::{Context, Result, ensure};
+use msi::{CodePage, LanguageId, Package, PackageType};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File},
+    io::{self, Seek, Write},
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+const PROJECT_STREAM: &str = "RSI.Project";
+const CAB: &str = "payload.cab";
+
+struct Entry {
+    src: PathBuf,
+    dest: PathBuf,
+    size: i32,
+    module: Option<String>,
+    file_id: String,
+}
+
+fn guid(id: Uuid) -> String {
+    format!("{{{}}}", id.hyphenated()).to_uppercase()
+}
+fn family(p: &Project) -> Uuid {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!(
+            "rs-installer/v1/{:?}/{}",
+            p.scope,
+            p.app.id.to_ascii_lowercase()
+        )
+        .as_bytes(),
+    )
+}
+fn product(p: &Project) -> Uuid {
+    Uuid::new_v5(&family(p), p.app.version.as_bytes())
+}
+fn identifier(prefix: &str, key: &str) -> String {
+    format!(
+        "{prefix}{}",
+        Uuid::new_v5(&Uuid::NAMESPACE_OID, key.to_lowercase().as_bytes()).simple()
+    )
+}
+
+pub fn validate(p: &Project) -> Result<()> {
+    let v = semver::Version::parse(&p.app.version)?;
+    ensure!(
+        v.major <= 255
+            && v.minor <= 255
+            && v.patch <= 65535
+            && v.pre.is_empty()
+            && v.build.is_empty(),
+        "MSI version must be numeric major.minor.build (maximum 255.255.65535)"
+    );
+    ensure!(
+        !p.app.publisher.trim().is_empty(),
+        "MSI requires a publisher"
+    );
+    ensure!(
+        p.modules
+            .iter()
+            .all(|m| matches!(m.source, Source::Local { .. })),
+        "MSI supports local modules only. Use EXE for OTA and source builds."
+    );
+    ensure!(
+        !p.steps.iter().any(|s| s.kind == "license"),
+        "MSI has no RS license dialog. Use EXE to require license consent."
+    );
+    ensure!(
+        p.requirements.tools.is_empty() && p.requirements.min_free_mb == 0,
+        "MSI performs native costing and cannot run custom EXE requirements."
+    );
+    let mut names = HashSet::new();
+    let mut paths = HashSet::new();
+    let mut display = HashSet::new();
+    for s in &p.services {
+        ensure!(
+            id_ok(&s.name) && names.insert(s.name.to_ascii_lowercase()),
+            "invalid or duplicate service name: {}",
+            s.name
+        );
+        ensure!(
+            !s.display_name.trim().is_empty() && display.insert(s.display_name.to_lowercase()),
+            "missing or duplicate service display name"
+        );
+        ensure!(
+            !(s.start == ServiceStart::Disabled && s.start_on_install),
+            "cannot start a disabled service: {}",
+            s.name
+        );
+        let path = relative(&s.path, false)?;
+        ensure!(
+            path.extension()
+                .is_some_and(|v| v.eq_ignore_ascii_case("exe"))
+                && paths.insert(key(&path)),
+            "each service needs a distinct installed .exe: {}",
+            s.path
+        );
+    }
+    for reg in &p.registry {
+        let k = reg.key.to_ascii_lowercase();
+        ensure!(
+            k != r"software\rsinstaller" && !k.starts_with(r"software\rsinstaller\"),
+            "reserved RS Installer registry namespace"
+        );
+        ensure!(
+            !reg.key.contains(['[', ']'])
+                && !reg.name.contains(['[', ']'])
+                && !matches!(reg.name.as_str(), "+" | "-" | "*")
+                && reg.key.split('\\').all(|v| !v.is_empty()),
+            "MSI registry names must be literals"
+        );
+    }
+    p.resolve(None)?;
+    Ok(())
+}
+fn key(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
+}
+
+fn inputs(root: &Path, p: &Project) -> Result<BTreeMap<String, Entry>> {
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    let mut add = |src: &Path, dest: PathBuf, module: Option<&str>| -> Result<()> {
+        let path = key(&dest);
+        let len = src.metadata()?.len();
+        total = total.checked_add(len).context("payload overflow")?;
+        ensure!(
+            total < 2_000_000_000 && files.len() < 32767,
+            "MSI single cabinet limit exceeded (2 GB, 32767 files)"
+        );
+        let entry = Entry {
+            src: src.into(),
+            dest,
+            size: len as i32,
+            module: module.map(str::to_owned),
+            file_id: identifier("F", &path),
+        };
+        ensure!(
+            files.insert(path.clone(), entry).is_none(),
+            "duplicate MSI target: {path}"
+        );
+        Ok(())
+    };
+    for m in &p.modules {
+        let Source::Local { path } = &m.source else {
+            anyhow::bail!("local MSI input required")
+        };
+        let base = under(root, path)?;
+        let target = relative(&m.target, true)?;
+        walk(&base, &mut |src, rel| {
+            let dest = if base.is_file() && !m.target.is_empty() {
+                target.clone()
+            } else {
+                target.join(rel)
+            };
+            if !p.drivers.is_empty() {
+                ensure!(
+                    !key(&dest).starts_with("drivers/"),
+                    "Drivers is reserved for driver packages"
+                );
+            }
+            add(src, dest, Some(&m.id))
+        })?;
+    }
+    for d in &p.drivers {
+        let inf = under(root, &d.inf)?;
+        let folder = inf.parent().context("driver package folder required")?;
+        let target = Path::new("Drivers").join(&d.id);
+        walk(folder, &mut |src, rel| add(src, target.join(rel), None))?;
+    }
+    let always = if p.services.is_empty() {
+        Vec::new()
+    } else {
+        p.resolve(Some(&[]))
+            .context("services require a mandatory local module")?
+    };
+    for s in &p.services {
+        let file = files
+            .get(&key(&relative(&s.path, false)?))
+            .with_context(|| format!("missing service executable: {}", s.path))?;
+        ensure!(
+            always.iter().any(|m| file.module.as_ref() == Some(&m.id)),
+            "service {} must be in a required module",
+            s.name
+        );
+        use std::io::Read;
+        let mut header = [0u8; 64];
+        let mut executable = File::open(&file.src)?;
+        executable
+            .read_exact(&mut header)
+            .context("invalid service executable")?;
+        let offset = u32::from_le_bytes(header[60..].try_into()?) as u64;
+        executable.seek(io::SeekFrom::Start(offset))?;
+        let mut pe = [0; 24];
+        executable.read_exact(&mut pe)?;
+        ensure!(
+            &header[..2] == b"MZ" && &pe[..6] == b"PE\0\0\x64\x86" && pe[23] & 0x20 == 0,
+            "expected an x64 Windows service EXE: {}",
+            s.path
+        );
+    }
+    for shortcut in &p.shortcuts {
+        ensure!(
+            files.contains_key(&key(&relative(&shortcut.path, false)?)),
+            "missing shortcut target: {}",
+            shortcut.path
+        );
+    }
+    for file in files.values() {
+        for dir in file.dest.ancestors().skip(1) {
+            ensure!(
+                !files.contains_key(&key(dir)),
+                "MSI file/directory collision: {}",
+                dir.display()
+            );
+        }
+    }
+    Ok(files)
+}
+
+pub fn check_inputs(root: &Path, p: &Project) -> Result<()> {
+    inputs(root, p)?;
+    Ok(())
+}
+
+fn create(path: &Path, p: &Project, files: &BTreeMap<String, Entry>) -> Result<()> {
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    let mut pkg = Package::create(PackageType::Installer, file)?;
+    let ko = p.wizard_language == "ko";
+    let codepage = if ko {
+        CodePage::Windows949
+    } else {
+        CodePage::Windows1252
+    };
+    pkg.set_database_codepage(codepage);
+    let summary = pkg.summary_info_mut();
+    // Windows Installer rejects UTF-8 SummaryInformation. Keep this OLE
+    // header ASCII (rust-msi counts UTF-8 bytes for its offsets), and keep
+    // localized product and publisher names in the Property table.
+    summary.set_codepage(codepage);
+    summary.set_arch("x64");
+    summary.set_languages(&[LanguageId::from_tag(if ko { "ko-KR" } else { "en-US" })]);
+    summary.set_uuid(Uuid::new_v4());
+    summary.set_page_count(500);
+    summary.set_word_count(if p.scope == Scope::Machine { 2 } else { 10 });
+    summary.set_doc_security(2);
+    summary.set_author(if p.app.publisher.is_ascii() {
+        &p.app.publisher
+    } else {
+        &p.app.id
+    });
+    summary.set_subject(if p.app.name.is_ascii() {
+        &p.app.name
+    } else {
+        &p.app.id
+    });
+    summary.set_creating_application(concat!("RS Installer ", env!("CARGO_PKG_VERSION")));
+    summary.set_creation_time_to_now();
+    tables::populate(&mut pkg, p, files, codepage)?;
+    let mut builder = cab::CabinetBuilder::new();
+    let folder = builder.add_folder(cab::CompressionType::MsZip);
+    for file in files.values() {
+        folder.add_file(&file.file_id);
+    }
+    let mut writer = builder.build(tempfile::tempfile()?)?;
+    for file in files.values() {
+        let mut sink = writer.next_file()?.context("CAB entry missing")?;
+        ensure!(sink.file_name() == file.file_id, "unexpected CAB order");
+        let count = io::copy(&mut File::open(&file.src)?, &mut sink)?;
+        ensure!(
+            count == file.size as u64,
+            "file changed during build: {}",
+            file.src.display()
+        );
+    }
+    let mut cab = writer.finish()?;
+    cab.rewind()?;
+    io::copy(&mut cab, &mut pkg.write_stream(CAB)?)?;
+    let mut manifest = serde_json::to_vec(p)?;
+    // Avoid miniature signed CFB files on which the Windows MSI SIP fails.
+    manifest.resize(manifest.len().max(4096), b' ');
+    pkg.write_stream(PROJECT_STREAM)?.write_all(&manifest)?;
+    pkg.into_inner()?.sync_all()?;
+    Ok(())
+}
+
+pub fn build(root: &Path, p: &Project, policy: impl FnOnce(&Value) -> Result<()>) -> Result<Value> {
+    let files = inputs(root, p)?;
+    let dist = root.join("dist");
+    fs::create_dir_all(&dist)?;
+    reject_link(&dist)?;
+    let scope = if p.scope == Scope::Machine {
+        "machine"
+    } else {
+        "user"
+    };
+    let out = dist.join(format!("{}-{}-{scope}.msi", p.app.id, p.app.version));
+    let tmp = tempfile::Builder::new()
+        .suffix(".msi")
+        .tempfile_in(&dist)?
+        .into_temp_path();
+    create(&tmp, p, &files)?;
+    sign::sign(root, &tmp)?;
+    let bundle = read(&tmp)?;
+    policy(&bundle.signature)?;
+    let signature = bundle.signature.clone();
+    drop(bundle);
+    let sha256 = digest(&tmp)?;
+    tmp.persist(&out)?;
+    Ok(
+        json!({"output":std::path::absolute(&out)?,"sha256":sha256,"signature":signature,
+        "bytes":out.metadata()?.len(),"package_format":"msi","scope":p.scope,
+        "product_code":guid(product(p)),"upgrade_code":guid(family(p)),"files":files.len()}),
+    )
+}

@@ -2,7 +2,7 @@
 //! installation (including the receipt) has succeeded.
 
 #[cfg(windows)]
-pub use platform::apply;
+pub use platform::{apply, known_folder};
 
 #[cfg(not(windows))]
 pub struct Undo;
@@ -55,6 +55,16 @@ mod platform {
         core::{HSTRING, Interface},
     };
     use winreg::{RegKey, RegValue, enums::*, types::ToRegValue};
+
+    pub fn known_folder(id: windows::core::GUID) -> Result<PathBuf> {
+        // SAFETY: copy the NUL-terminated path before freeing its COM allocation.
+        unsafe {
+            let raw = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None)?;
+            let path = raw.to_string();
+            CoTaskMemFree(Some(raw.0.cast()));
+            Ok(PathBuf::from(path?))
+        }
+    }
 
     const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     const HASHES: &str = r"Software\RSInstaller\ShortcutHashes";
@@ -281,14 +291,7 @@ mod platform {
                 "start_menu" => FOLDERID_Programs,
                 _ => bail!("Unsupported shortcut location: {location}"),
             };
-            // SAFETY: the system supplies a NUL-terminated string which we
-            // copy to owned memory and release using the COM allocator.
-            unsafe {
-                let raw = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None)?;
-                let path = raw.to_string();
-                CoTaskMemFree(Some(raw.0.cast()));
-                Ok(PathBuf::from(path?))
-            }
+            known_folder(id)
         }
 
         fn create(&self, target: &Path, path: &Path) -> Result<()> {

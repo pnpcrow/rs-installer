@@ -11,9 +11,32 @@
 | [Windows Installer 롤백](https://learn.microsoft.com/en-us/windows/desktop/Msi/rollback-installation) | 설치 파일을 대상과 같은 볼륨에 준비하고 기존 관리 파일을 임시 보관합니다. 변경 도중 오류가 나면 파일 이동, 바로가기, 레지스트리 변경을 역순으로 되돌립니다. |
 | [Windows SmartScreen 평판](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) | 서명 무결성과 게시자 신뢰를 구분해 표시합니다. 신뢰 저장소 변경 없이 개발 키를 사용하고, 정식 배포에서는 신뢰된 인증서와 타임스탬프를 지정합니다. |
 
-## 현재 범위
+## 0.2.0 확장 범위와 설계 근거
 
-- Windows 10/11 x64에서 현재 사용자별 설치를 대상으로 합니다. 기본 경로는 `%LOCALAPPDATA%\Programs\<app.install_dir>`입니다. 관리자 권한 요청, 시스템 서비스·드라이버 등록, HKLM, 재부팅 시 교체, MSI 생성, 분할 미디어, 암호화된 설치 패키지, Inno Setup 스크립트 호환은 지원하지 않습니다.
+설치 대상은 Windows 10/11 x64입니다. 기존 프로젝트의 기본값은 사용자별 EXE입니다. 관리자 권한이 필요한 작업은 Windows Installer의 표준 테이블로 선언합니다. 이에 따라 임의의 JavaScript나 원격 빌드 명령에 시스템 권한을 줄 필요가 없습니다.
+
+| 대상 | 적용 방식 | 적용 범위와 제약 |
+| --- | --- | --- |
+| MSI 생성 | Rust로 MSI 데이터베이스와 내장 CAB를 작성하고 [패키지 전체에 서명](https://learn.microsoft.com/en-us/windows/win32/msi/authoring-a-fully-verified-signed-installation) | 기존 CLI·Studio와 동일한 프로젝트. 로컬 모듈을 Feature와 Component로 변환. 외부 WiX 빌드 도구 없이 생성 |
+| 관리자 권한·HKLM | [설치 범위](https://learn.microsoft.com/en-us/windows/win32/msi/installation-context)를 제작 시 고정하고 레지스트리·바로가기·설치 폴더를 함께 결정 | 모든 사용자용 MSI에서 Program Files와 HKLM 사용. 관리자 승인은 Windows 정책에 따름. 제작 도구는 일반 권한 유지 |
+| 시스템 서비스 | [ServiceInstall](https://learn.microsoft.com/en-us/windows/win32/msi/serviceinstall-table)과 [ServiceControl](https://learn.microsoft.com/en-us/windows/win32/msi/servicecontrol-table)을 필수 실행 파일의 구성 요소에 연결 | x64 Win32 독립 프로세스. 서비스 계정은 LocalService와 NetworkService. 기존 이름·경로 충돌 검사. 계정 암호를 패키지에 저장하지 않음 |
+| PnP 드라이버 | [DIFx 지원 종료 지침](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/difx-guidelines)과 [PnPUtil](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax)에 따라 제조사 서명과 INF·CAT 연결을 확인하고 명시적으로 적용 | MSI에 파일 포함. 드라이버 저장소는 여러 장치나 제품이 공유할 수 있어 장치 변경과 앱 제거를 분리 |
+| 사용 중 파일·재부팅 | [Windows Installer와 Restart Manager](https://learn.microsoft.com/en-us/windows/win32/msi/using-windows-installer-with-restart-manager)의 기본 동작에 맡기고 CLI가 재시작 필요 여부를 반환 | 자체 강제 종료나 자동 재부팅 없음. EXE에는 재부팅 후 파일 교체 대기열이 없음 |
+
+실행 예제와 시험 절차는 [MSI와 서비스](msi.md), [드라이버](drivers.md), [서명 운영](signing.md)에 정리했습니다.
+
+## 후속 설계가 필요한 기능
+
+| 대상 | 적용 전에 결정할 사항 |
+| --- | --- |
+| 분할 미디어 | 대용량 오프라인 배포는 외부 CAB와 볼륨별 해시·서명, 매체 누락 시 이어받기 및 복구 원본 경로가 필요합니다. 현재는 내장 CAB 한 개를 지원합니다. |
+| 암호화된 설치 파일 | 대상 사용자나 장치별 복호화 키의 발급·회수와 오프라인 사용 정책이 필요합니다. 패키지 서명은 내용의 기밀성을 제공하지 않습니다. |
+| Inno Setup 가져오기 | 파일·바로가기·레지스트리는 선언형 매핑을 우선 검토합니다. 전처리기 조건과 Pascal Script는 변환 불가능한 위치를 보고하고 수동 검토하는 절차가 필요합니다. |
+| 백그라운드 OTA | 제품별로 서명된 업데이트 목록, 배포 채널, 버전 하향 방지와 실패 시 이전 버전 복구 정책이 필요합니다. 현재 OTA는 사용자가 실행한 설치·복구 과정에 한정합니다. |
+
+## EXE의 현재 범위
+
+- 기본 경로는 `%LOCALAPPDATA%\Programs\<app.install_dir>`입니다. 사용자별 설치이며 모든 사용자용 배포는 MSI를 선택합니다.
 - 설치 도중에 내려받을 주소와 해시는 서명된 패키지 안에 고정됩니다. 새 모듈 버전을 배포할 때는 프로젝트 버전과 해시를 갱신하고 새 설치 파일을 서명합니다. 백그라운드 자동 업데이트 서비스는 포함하지 않습니다.
 - 같은 설치 경로에서는 설치·복구·제거 작업을 잠급니다. 기존 설치와 앱 ID 및 서명 인증서가 일치해야 업그레이드할 수 있습니다. 낮은 SemVer 버전은 차단합니다. 구성 요소를 바꾸려면 같은 경로를 지정해 `install`을 다시 실행합니다. 도구가 알지 못하는 파일과 충돌하면 실패합니다.
 - 관리 대상은 `.rsi-receipt.json`으로 추적합니다. `audit`은 이 로컬 기록과 파일을 대조합니다. 영수증 자체의 위변조나 실행 파일의 안전성까지 보증하지 않습니다. 복구와 제거는 설치 당시와 SHA-256이 같은 원본 EXE를 사용합니다. 변경된 파일, 사용자가 추가한 파일과 변경된 레지스트리 값은 제거 시 남깁니다.

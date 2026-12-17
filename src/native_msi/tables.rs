@@ -1,0 +1,612 @@
+//! Windows Installer database tables. Schema descriptors use Windows Installer's
+//! IDT type notation (upper-case = nullable) with * marking a primary key.
+use super::{CAB, Entry, family, guid, identifier, key, product};
+use crate::model::{Project, Scope, ServiceAccount, ServiceStart, relative};
+use V::Null as N;
+use anyhow::{Context, Result, ensure};
+use msi::{CodePage, Column, Insert, Package, Value as V};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    path::Path,
+};
+use uuid::Uuid;
+type Rows = Vec<Vec<V>>;
+macro_rules! row { ($($v:expr),+ $(,)?)=>{vec![$(V::from($v)),+]}; }
+
+fn text(value: &str) -> V {
+    if value.is_empty() { N } else { V::from(value) }
+}
+fn formatted(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| match c {
+            '[' => r"[\[]".into(),
+            ']' => r"[\]]".into(),
+            _ => c.to_string(),
+        })
+        .collect()
+}
+fn name(path: &str, filename: &str) -> String {
+    // Short aliases must be distinct even if two long names share a prefix.
+    let hash = identifier("R", path);
+    format!("{}|{filename}", hash[..8].to_uppercase())
+}
+#[cfg(windows)]
+fn file_version(path: &Path) -> Result<V> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::{
+        Foundation::ERROR_FILE_INVALID,
+        System::ApplicationInstallationAndServicing::MsiGetFileVersionW,
+    };
+    if !path.extension().is_some_and(|ext| {
+        ["exe", "dll", "sys", "ocx"]
+            .iter()
+            .any(|kind| ext.eq_ignore_ascii_case(kind))
+    }) {
+        return Ok(N);
+    }
+    let file: Vec<_> = std::path::absolute(path)?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
+    let mut version = [0_u16; 73];
+    let mut len = version.len() as u32;
+    // SAFETY: the file name is NUL-terminated, len includes the terminator,
+    // and the two optional language pointers are both null.
+    let result = unsafe {
+        MsiGetFileVersionW(
+            file.as_ptr(),
+            version.as_mut_ptr(),
+            &mut len,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    match result {
+        0 => Ok(text(&String::from_utf16(&version[..len as usize])?)),
+        ERROR_FILE_INVALID => Ok(N),
+        code => Err(std::io::Error::from_raw_os_error(code as i32))
+            .with_context(|| format!("cannot read file version for {}", path.display())),
+    }
+}
+#[cfg(not(windows))]
+fn file_version(_path: &Path) -> Result<V> {
+    Ok(N)
+}
+fn define(
+    db: &mut Package<File>,
+    cp: CodePage,
+    name: &str,
+    schema: &str,
+    rows: Rows,
+) -> Result<()> {
+    if rows.is_empty() && name != "Signature" {
+        return Ok(());
+    }
+    let mut columns = Vec::new();
+    for field in schema.split_ascii_whitespace() {
+        let (id, ty) = field.split_once(':').context("invalid IDT schema")?;
+        let mut c = Column::build(id.trim_start_matches('*'));
+        if id.starts_with('*') {
+            c = c.primary_key();
+        }
+        if ty.as_bytes()[0].is_ascii_uppercase() {
+            c = c.nullable();
+        }
+        let size = ty[1..].parse()?;
+        let c = match ty.as_bytes()[0].to_ascii_lowercase() {
+            b'i' if size == 2 => c.int16(),
+            b'i' => c.int32(),
+            b'l' => c.localizable().string(size),
+            _ => c.string(size),
+        };
+        columns.push(c);
+    }
+    for row in &rows {
+        for v in row {
+            if let Some(s) = v.as_str() {
+                ensure!(
+                    !s.contains('\0') && cp.decode(&cp.encode(s)) == s,
+                    "MSI {name} value not representable in Windows codepage {}: {s}",
+                    cp.id()
+                );
+            }
+        }
+    }
+    db.create_table(name, columns)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    db.insert_rows(Insert::into(name).rows(rows))
+        .with_context(|| format!("invalid MSI {name} data"))?;
+    Ok(())
+}
+
+pub(super) fn feature(id: &str) -> String {
+    identifier("M", id)
+}
+pub(super) fn component(p: &Project, path: &str) -> Uuid {
+    Uuid::new_v5(
+        &family(p),
+        format!("{}|{path}", p.app.install_dir.to_lowercase()).as_bytes(),
+    )
+}
+
+struct Dirs {
+    rows: Rows,
+    known: BTreeSet<String>,
+}
+impl Dirs {
+    fn new(p: &Project) -> Result<Self> {
+        let mut rows = vec![row!["TARGETDIR", N, "SourceDir"]];
+        let mut parent = if p.scope == Scope::Machine {
+            rows.push(row!["ProgramFiles64Folder", "TARGETDIR", "."]);
+            "ProgramFiles64Folder".to_owned()
+        } else {
+            rows.push(row!["LocalAppDataFolder", "TARGETDIR", "."]);
+            rows.push(row!["RsiPrograms", "LocalAppDataFolder", "Programs"]);
+            "RsiPrograms".to_owned()
+        };
+        let folder = relative(&p.app.install_dir, false)?;
+        for (i, part) in folder.iter().enumerate() {
+            let id = if i + 1 == folder.iter().count() {
+                "RsiInstallDir".into()
+            } else {
+                format!("RsiParent{i}")
+            };
+            let segment = part.to_string_lossy();
+            rows.push(row![id.clone(), parent, name(&segment, &segment)]);
+            parent = id;
+        }
+        for (location, dir) in [
+            ("desktop", "DesktopFolder"),
+            ("start_menu", "ProgramMenuFolder"),
+        ] {
+            if p.shortcuts.iter().any(|s| s.location == location) {
+                rows.push(row![dir, "TARGETDIR", "."]);
+            }
+        }
+        Ok(Self {
+            rows,
+            known: BTreeSet::new(),
+        })
+    }
+    fn dir(&mut self, path: &Path) -> String {
+        let mut base = String::from("RsiInstallDir");
+        let mut rel = String::new();
+        for part in path.iter() {
+            let segment = part.to_string_lossy();
+            rel.push('/');
+            rel.push_str(&segment);
+            let id = identifier("D", &rel);
+            if self.known.insert(id.clone()) {
+                self.rows.push(row![id.clone(), base, name(&rel, &segment)]);
+            }
+            base = id;
+        }
+        base
+    }
+}
+
+pub(super) fn populate(
+    db: &mut Package<File>,
+    p: &Project,
+    files: &BTreeMap<String, Entry>,
+    cp: CodePage,
+) -> Result<()> {
+    let mut table = |t: &str, s: &str, r: Rows| define(db, cp, t, s, r);
+    let app = &p.app;
+    let machine = p.scope == Scope::Machine;
+    let upgrade = guid(family(p));
+    let mut props = vec![
+        row!["ProductName", app.name.as_str()],
+        row!["Manufacturer", app.publisher.as_str()],
+        row!["ProductCode", product(p)],
+        row!["UpgradeCode", upgrade.clone()],
+        row!["ProductVersion", app.version.as_str()],
+        row![
+            "ProductLanguage",
+            if p.wizard_language == "ko" {
+                "1042"
+            } else {
+                "1033"
+            }
+        ],
+        row!["INSTALLLEVEL", "1"],
+        row!["ARPNOMODIFY", "1"],
+        row!["SecureCustomProperties", "RSI_OLDER;RSI_NEWER"],
+    ];
+    if machine {
+        props.push(row!["ALLUSERS", "1"]);
+    }
+    if !p.register_uninstaller {
+        props.push(row!["ARPSYSTEMCOMPONENT", "1"]);
+    }
+    table("Property", "*Property:s72 Value:l0", props)?;
+    table(
+        "Upgrade",
+        "*UpgradeCode:s38 *VersionMin:S20 *VersionMax:S20 *Language:S255 *Attributes:i4 Remove:S255 ActionProperty:s72",
+        vec![
+            row![
+                upgrade.clone(),
+                N,
+                app.version.as_str(),
+                N,
+                1,
+                N,
+                "RSI_OLDER"
+            ],
+            row![
+                upgrade.clone(),
+                app.version.as_str(),
+                N,
+                N,
+                2,
+                N,
+                "RSI_NEWER"
+            ],
+        ],
+    )?;
+    let mut conditions = vec![
+        row![
+            "Installed OR NOT RSI_NEWER",
+            "A newer version of this product is already installed."
+        ],
+        row!["VersionNT64", "This package requires 64-bit Windows."],
+        row![
+            if machine {
+                "ALLUSERS = \"1\""
+            } else {
+                "NOT ALLUSERS"
+            },
+            "Unsupported installation scope."
+        ],
+    ];
+    let mut dirs = Dirs::new(p)?;
+    let mut components = Rows::new();
+    let mut links = Rows::new();
+    let mut registry = Rows::new();
+    let mut features = vec![row!["RsiBase", N, "Base", N, 0, 1, N, 24]];
+    let mut associations = BTreeSet::<(String, String)>::new();
+    let mut file_rows = Rows::new();
+    let mut owners = BTreeMap::<String, Vec<String>>::new();
+    // MSI installs shared components once even when several features reference them.
+    // Link dependencies to the requiring feature as well, including raw ADDLOCAL use.
+    for (i, m) in p.modules.iter().enumerate() {
+        let id = feature(&m.id);
+        features.push(row![
+            id.clone(),
+            N,
+            m.name.as_str(),
+            text(&m.description),
+            (i + 1) as i32 * 2,
+            if m.required || m.selected { 1 } else { 2 },
+            N,
+            if m.required { 24 } else { 8 }
+        ]);
+        for dep in p.resolve(Some(std::slice::from_ref(&m.id)))? {
+            owners.entry(dep.id.clone()).or_default().push(id.clone());
+            if m.required {
+                owners
+                    .entry(dep.id.clone())
+                    .or_default()
+                    .push("RsiBase".into());
+            }
+        }
+    }
+    for (n, (path, file)) in files.iter().enumerate() {
+        let cid = identifier("C", path);
+        let dir = dirs.dir(file.dest.parent().unwrap());
+        components.push(row![
+            cid.clone(),
+            component(p, path),
+            dir,
+            256,
+            N,
+            file.file_id.clone()
+        ]);
+        if let Some(m) = &file.module {
+            for owner in &owners[m] {
+                associations.insert((owner.clone(), cid.clone()));
+            }
+        } else {
+            associations.insert(("RsiBase".into(), cid.clone()));
+        }
+        let filename = file.dest.file_name().unwrap().to_string_lossy();
+        file_rows.push(row![
+            file.file_id.clone(),
+            cid,
+            name(path, &filename),
+            file.size,
+            file_version(&file.src)?,
+            N,
+            16384,
+            (n + 1) as i32
+        ]);
+    }
+    for s in &p.shortcuts {
+        let path = key(&relative(&s.path, false)?);
+        let file = &files[&path];
+        let dir = if s.location == "desktop" {
+            "DesktopFolder"
+        } else {
+            "ProgramMenuFolder"
+        };
+        let id = identifier("S", &format!("{dir}/{}", s.name));
+        let working = dirs.dir(file.dest.parent().unwrap());
+        links.push(row![
+            id.clone(),
+            dir,
+            name(&id, &s.name),
+            identifier("C", &path),
+            format!("[#{}]", file.file_id),
+            N,
+            N,
+            N,
+            N,
+            N,
+            N,
+            working,
+            N,
+            N,
+            N,
+            N
+        ]);
+    }
+    let mut regs = Vec::new();
+    for r in &p.registry {
+        let mut value = formatted(&r.value)
+            .replace("{directory}", "[RsiInstallDir]")
+            .replace("{name}", "[ProductName]")
+            .replace("{version}", "[ProductVersion]");
+        if value.starts_with('#') {
+            value.insert(0, '#');
+        }
+        regs.push((r.key.clone(), r.name.clone(), value));
+    }
+    let mut services = Rows::new();
+    let mut controls = Rows::new();
+    let mut search = Rows::new();
+    let mut locator = Rows::new();
+    for (i, s) in p.services.iter().enumerate() {
+        let cid = identifier("C", &key(&relative(&s.path, false)?));
+        let start = match s.start {
+            ServiceStart::Manual => 3,
+            ServiceStart::Auto => 2,
+            ServiceStart::Disabled => 4,
+        };
+        let account = match s.account {
+            ServiceAccount::LocalService => r"NT AUTHORITY\LocalService",
+            ServiceAccount::NetworkService => r"NT AUTHORITY\NetworkService",
+        };
+        services.push(row![
+            format!("Svc{i}"),
+            s.name.as_str(),
+            formatted(&s.display_name),
+            16,
+            start,
+            0x8001,
+            N,
+            N,
+            account,
+            N,
+            N,
+            cid.clone(),
+            text(&formatted(&s.description))
+        ]);
+        // Stop during replacement/removal, delete on uninstall, optionally start after install.
+        let events = 0x02 | 0x20 | 0x80 | i32::from(s.start_on_install);
+        controls.push(row![
+            format!("Control{i}"),
+            s.name.as_str(),
+            events,
+            N,
+            1,
+            cid.clone()
+        ]);
+        let svc_key = format!(r"SYSTEM\CurrentControlSet\Services\{}", s.name);
+        let owner_key = format!(r"Software\RSInstaller\Services\{}", s.name);
+        // RegLocator returns REG_EXPAND_SZ with a #% prefix. Record the
+        // expected image in both encodings and compare on *every* transition.
+        let file = &files[&key(&relative(&s.path, false)?)];
+        let quoted = format!("\"[#{}]\"", file.file_id);
+        // Keep ownership and the service binary on one component, even when
+        // Windows Installer is invoked directly to change feature selection.
+        for (name, value) in [
+            ("Owner", upgrade.clone()),
+            ("Image", quoted.clone()),
+            ("Expanded", format!("#%{quoted}")),
+        ] {
+            registry.push(row![
+                format!("Svc{i}{name}"),
+                2,
+                owner_key.clone(),
+                name,
+                value,
+                cid.clone()
+            ]);
+        }
+        for (prefix, reg, value) in [
+            ("RSIT", &svc_key, "Type"),
+            ("RSII", &svc_key, "ImagePath"),
+            ("RSIO", &owner_key, "Owner"),
+            ("RSIQ", &owner_key, "Image"),
+            ("RSIE", &owner_key, "Expanded"),
+        ] {
+            let prop = format!("{prefix}{i}");
+            let sig = format!("Sig{prop}");
+            search.push(row![prop.as_str(), sig.clone()]);
+            locator.push(row![sig, 2, reg.as_str(), value, 18]);
+        }
+        conditions.push(row![format!("(NOT RSIT{i} AND NOT RSII{i}) OR ((Installed OR RSI_OLDER) AND RSIT{i} = \"#16\" AND RSIO{i} = \"{upgrade}\" AND RSII{i} AND (RSII{i} ~= RSIQ{i} OR RSII{i} ~= RSIE{i}))"),
+            format!("Service {} already exists. Choose a different service name.",s.name)]);
+    }
+    for (key, name, value) in regs {
+        let id = identifier("R", &format!("{key}\0{name}"));
+        let cid = format!("C{id}");
+        registry.push(row![
+            id.clone(),
+            if machine { 2 } else { 1 },
+            key,
+            text(&name),
+            value,
+            cid.clone()
+        ]);
+        components.push(row![
+            cid.clone(),
+            component(p, &id),
+            "RsiInstallDir",
+            260,
+            N,
+            id
+        ]);
+        associations.insert(("RsiBase".into(), cid));
+    }
+    table(
+        "LaunchCondition",
+        "*Condition:s255 Description:l255",
+        conditions,
+    )?;
+    if !search.is_empty() {
+        // AppSearch queries this table even for raw registry values, which
+        // explicitly must NOT have matching file signature records.
+        table(
+            "Signature",
+            "*Signature:s72 FileName:s255 MinVersion:S20 MaxVersion:S20 MinSize:I4 MaxSize:I4 MinDate:I4 MaxDate:I4 Languages:S255",
+            vec![],
+        )?;
+        table("AppSearch", "*Property:s72 *Signature_:s72", search)?;
+    }
+    table(
+        "RegLocator",
+        "*Signature_:s72 Root:i2 Key:s255 Name:S255 Type:I2",
+        locator,
+    )?;
+    table(
+        "Directory",
+        "*Directory:s72 Directory_Parent:S72 DefaultDir:l255",
+        dirs.rows,
+    )?;
+    table(
+        "Feature",
+        "*Feature:s38 Feature_Parent:S38 Title:L64 Description:L255 Display:I2 Level:i2 Directory_:S72 Attributes:i2",
+        features,
+    )?;
+    table(
+        "Component",
+        "*Component:s72 ComponentId:S38 Directory_:s72 Attributes:i2 Condition:S255 KeyPath:S72",
+        components,
+    )?;
+    table(
+        "FeatureComponents",
+        "*Feature_:s38 *Component_:s72",
+        associations.into_iter().map(|(f, c)| row![f, c]).collect(),
+    )?;
+    table(
+        "File",
+        "*File:s72 Component_:s72 FileName:l255 FileSize:i4 Version:S72 Language:S20 Attributes:I2 Sequence:i2",
+        file_rows,
+    )?;
+    table(
+        "Media",
+        "*DiskId:i2 LastSequence:i2 DiskPrompt:L64 Cabinet:S255 VolumeLabel:S32 Source:S72",
+        vec![row![1, files.len() as i32, N, format!("#{CAB}"), N, N]],
+    )?;
+    table(
+        "Registry",
+        "*Registry:s72 Root:i2 Key:l255 Name:L255 Value:L0 Component_:s72",
+        registry,
+    )?;
+    table(
+        "Shortcut",
+        "*Shortcut:s72 Directory_:s72 Name:l128 Component_:s72 Target:s72 Arguments:S255 Description:L255 Hotkey:I2 Icon_:S72 IconIndex:I2 ShowCmd:I2 WkDir:S72 DisplayResourceDLL:S255 DisplayResourceId:I2 DescriptionResourceDLL:S255 DescriptionResourceId:I2",
+        links,
+    )?;
+    table(
+        "ServiceInstall",
+        "*ServiceInstall:s72 Name:s255 DisplayName:L255 ServiceType:i4 StartType:i4 ErrorControl:i4 LoadOrderGroup:S255 Dependencies:S255 StartName:S255 Password:S255 Arguments:S255 Component_:s72 Description:L255",
+        services,
+    )?;
+    table(
+        "ServiceControl",
+        "*ServiceControl:s72 Name:s255 Event:i2 Arguments:S255 Wait:I2 Component_:s72",
+        controls,
+    )?;
+    let mut seq = vec![
+        ("FindRelatedProducts", 25),
+        ("LaunchConditions", 100),
+        ("ValidateProductID", 700),
+        ("CostInitialize", 800),
+        ("FileCost", 900),
+        ("CostFinalize", 1000),
+        ("MigrateFeatureStates", 1200),
+        ("InstallValidate", 1400),
+        ("InstallInitialize", 1500),
+        ("RemoveExistingProducts", 1501),
+        ("ProcessComponents", 1600),
+        ("UnpublishFeatures", 1800),
+        ("RemoveRegistryValues", 2600),
+        ("RemoveShortcuts", 3200),
+        ("RemoveFiles", 3500),
+        ("RemoveFolders", 3600),
+        ("InstallFiles", 4000),
+        ("CreateShortcuts", 4500),
+        ("WriteRegistryValues", 5000),
+        ("RegisterUser", 6000),
+        ("RegisterProduct", 6100),
+        ("PublishFeatures", 6300),
+        ("PublishProduct", 6400),
+        ("InstallFinalize", 6600),
+    ];
+    if !p.services.is_empty() {
+        seq.extend([
+            ("AppSearch", 50),
+            ("StopServices", 1900),
+            ("DeleteServices", 2000),
+            ("InstallServices", 5800),
+            ("StartServices", 5900),
+        ]);
+    }
+    let schema = "*Action:s72 Condition:S255 Sequence:I2";
+    table(
+        "InstallExecuteSequence",
+        schema,
+        seq.into_iter()
+            .map(|(action, num)| {
+                let condition = if action == "MigrateFeatureStates" {
+                    V::from("NOT Preselected")
+                } else {
+                    N
+                };
+                row![action, condition, num]
+            })
+            .collect(),
+    )?;
+    table(
+        "InstallUISequence",
+        schema,
+        vec![row!["ExecuteAction", N, 1300]],
+    )?;
+    table(
+        "AdminExecuteSequence",
+        schema,
+        vec![
+            row!["CostInitialize", N, 800],
+            row!["FileCost", N, 900],
+            row!["CostFinalize", N, 1000],
+            row!["InstallValidate", N, 1400],
+            row!["InstallInitialize", N, 1500],
+            row!["InstallAdminPackage", N, 3900],
+            row!["InstallFiles", N, 4000],
+            row!["InstallFinalize", N, 6600],
+        ],
+    )?;
+    table(
+        "AdminUISequence",
+        schema,
+        vec![row!["ExecuteAction", N, 1300]],
+    )?;
+    Ok(())
+}

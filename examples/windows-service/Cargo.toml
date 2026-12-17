@@ -1,0 +1,10 @@
+[package]
+name = "rsi-service-example"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+windows-service = "0.8.1"

@@ -157,6 +157,107 @@ async function run(browser) {
   assert.equal(await page.locator('.wizard h1').textContent(),project.steps[1].title);
   await page.getByRole('button',{name:'Exit preview'}).click();
 
+  // Old projects have no packaging keys. MSI settings must round-trip without overwriting EXE content.
+  const legacy=structuredClone(project);
+  for(const key of ['package_format','scope','msi_ignore_script','services','drivers']) delete legacy[key];
+  await init('studio',{project:legacy});
+  await click('tab:project');
+  assert.equal(await bind('package_format').inputValue(),'exe');
+  assert.equal(await bind('scope').isDisabled(),true);
+  assert.equal(await btn('insert:services').isDisabled(),true);
+  await bind('package_format').selectOption('msi');
+  assert.equal(await bind('scope').inputValue(),'user');
+  assert.equal(await btn('insert:drivers').isDisabled(),true);
+  assert.match(await page.locator('#system').textContent(),/HKCU/);
+  await bind('scope').selectOption('machine');
+  await bind('msi_ignore_script').check();
+  assert.match(await page.locator('#system').textContent(),/HKLM/);
+  assert.match(await bind('app.install_dir').getAttribute('aria-label'),/%ProgramFiles%/);
+  await screenshot('msi');
+  await click('section:services');
+  await click('insert:services');
+  assert.equal(await bind('services.0.account').inputValue(),'local_service');
+  await bind('services.0.name').fill('StudioWorker');
+  await bind('services.0.display_name').fill('Studio Worker');
+  await bind('services.0.description').fill('작업 큐를 처리합니다.');
+  await bind('services.0.path').fill('bin/worker.exe');
+  await bind('services.0.account').selectOption('network_service');
+  await bind('services.0.start_on_install').check();
+  await bind('services.0.start').selectOption('disabled');
+  assert.equal(await bind('services.0.start_on_install').isDisabled(),true);
+  assert.equal(await bind('services.0.start_on_install').isChecked(),false);
+  await bind('services.0.start').selectOption('auto');
+  await bind('services.0.start_on_install').check();
+  await click('section:services');
+  await screenshot('msi-service');
+  await page.setViewportSize({width:1024,height:650});
+  await click('section:drivers');
+  await click('insert:drivers');
+  await bind('drivers.0.id').fill('device');
+  await click('pick-driver:drivers.0.inf');
+  assert.deepEqual(await last(),{action:'pick',folder:false});
+  await receive({type:'result',action:'pick',ok:true,data:'drivers/device.inf'});
+  await bind('drivers.0.catalog').fill('drivers/device.cat');
+  await bind('drivers.0.sha256').fill('ab'.repeat(32));
+  assert.equal(await bind('drivers.0.install').isChecked(),false);
+  await bind('drivers.0.install').check();
+  await click('section:drivers');
+  assert.ok(await page.locator('.project-sheet').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await screenshot('msi-driver');
+  await page.keyboard.press('F5');
+  assert.match(await page.locator('#prompt').innerText(),/StudioWorker/);
+  assert.equal(await page.locator('#wizard').count(),0);
+  await accept.click();
+  await click('build');
+  const msi=await last();
+  assert.equal(msi.action,'build');
+  assert.equal(msi.project.package_format,'msi');
+  assert.equal(msi.project.scope,'machine');
+  assert.equal(msi.project.msi_ignore_script,true);
+  assert.equal(msi.script,script);
+  assert.deepEqual(msi.project.steps,project.steps);
+  assert.deepEqual(msi.project.services,[{
+    name:'StudioWorker',display_name:'Studio Worker',description:'작업 큐를 처리합니다.',
+    path:'bin/worker.exe',account:'network_service',start:'auto',start_on_install:true
+  }]);
+  assert.deepEqual(msi.project.drivers,[{
+    id:'device',inf:'drivers/device.inf',catalog:'drivers/device.cat',sha256:'ab'.repeat(32),install:true
+  }]);
+  await receive({type:'result',action:'build',ok:true,message:'빌드 완료'});
+  await init('studio',{project:msi.project});
+  assert.equal(await bind('services.0.path').inputValue(),'bin/worker.exe');
+  await bind('scope').selectOption('user');
+  await accept.click();
+  assert.equal(await bind('scope').inputValue(),'machine');
+  await click('delete:services:0');
+  await click('delete:drivers:0');
+  await click('undo');
+  assert.equal(await bind('drivers.0.inf').inputValue(),'drivers/device.inf');
+  await click('redo');
+  await bind('package_format').selectOption('exe');
+  assert.equal(await bind('scope').inputValue(),'user');
+  await page.setViewportSize({width:1376,height:860});
+
+  // Explain unsupported EXE-only options without removing any user-authored data.
+  const incompatible=structuredClone(draft.project);
+  incompatible.requirements.tools=['cargo'];
+  await init('studio',{project:incompatible});
+  await click('tab:project');
+  await bind('package_format').selectOption('msi');
+  assert.match(await page.locator('#msi-issues').innerText(),/제품 ID/);
+  await bind('app.id').fill('dev.example.studio');
+  assert.doesNotMatch(await page.locator('#msi-issues').innerText(),/제품 ID/);
+  assert.equal(await page.locator('#msi-issues .warning').count(),3);
+  await bind('requirements.tools').fill('');
+  assert.equal(await page.locator('#msi-issues .warning').count(),2);
+  await click('tab:modules');
+  assert.equal(await bind('modules.0.kind').isDisabled(),true);
+  await click('choose:1');
+  assert.equal(await bind('modules.1.kind').inputValue(),'build');
+  await click('save');
+  assert.deepEqual((await last()).project.steps,incompatible.steps);
+  assert.deepEqual((await last()).project.modules,incompatible.modules);
+
   const english=structuredClone(project);
   english.wizard_language='en';
   english.app.description='Choose the components and installation folder.';

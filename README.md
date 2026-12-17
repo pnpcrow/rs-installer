@@ -2,6 +2,8 @@
 
 Windows x64용 설치 파일을 만드는 Rust 도구입니다. `rsi.exe` 하나에 프로젝트 편집기, 명령줄 도구, JavaScript 엔진, 설치 마법사가 들어 있습니다. 제작한 설치 파일은 별도 Node.js 설치 없이 실행됩니다.
 
+**0.2.0**부터 프로젝트 설정에서 EXE와 MSI를 선택합니다. 단계별 화면·JS·OTA·소스 빌드는 EXE에서 사용하고, 사용자별 또는 모든 사용자 배포·Windows 서비스·드라이버 패키지 배치는 [MSI](docs/msi.md)에서 사용합니다. 드라이버를 장치에 적용하려면 별도 관리자 명령이 필요합니다.
+
 ![테마와 단계별 문구를 편집하는 Studio](docs/studio.png)
 
 ## 첫 프로젝트 만들기
@@ -21,7 +23,18 @@ $rsi = (Resolve-Path .\target\release\rsi.exe).Path
 
 `rsi.exe`를 더블클릭하면 현재 폴더의 프로젝트를 열거나 `%LOCALAPPDATA%\RSInstaller\Projects\MyApp`에 시작용 프로젝트를 준비합니다. 영어 프로젝트는 `init`에 `--language en`을 추가합니다. 문구는 프로젝트에 저장되므로 언어 설정을 바꿔도 작성한 본문은 그대로 유지됩니다.
 
-## 설치 방식
+## Windows Installer 패키지 만들기
+
+```powershell
+& $rsi init .\office --id dev.example.office --name 'Office Tools' --package-format msi --scope machine
+& $rsi studio .\office
+& $rsi plan .\office
+& $rsi build .\office
+```
+
+현재 사용자용은 `--scope user`를 사용하세요. [MSI 제작과 서비스 배포](docs/msi.md)에는 지원 범위, 모듈 선택, 버전 변경 및 복구 절차가 있습니다. [제조사 드라이버 패키지](docs/drivers.md)는 INF와 CAT를 검증하고 `rsi driver`로 적용 계획을 확인합니다.
+
+## EXE 모듈 설치 방식
 
 | 모듈 | 동작 | 예시 |
 | --- | --- | --- |
@@ -59,7 +72,7 @@ $dir = Join-Path $env:LOCALAPPDATA 'Programs\Notes'
 
 - **자체 서명**은 첫 빌드에서 프로젝트별 키를 `.rs-installer/signing.pfx.dpapi`에 생성하고 Windows 사용자 계정으로 보호합니다. 같은 프로젝트를 다시 빌드하면 키를 재사용합니다. 키 폴더를 공유하지 마세요.
 - **공개 배포**에는 신뢰된 코드 서명 인증서와 타임스탬프를 사용합니다. [서명 설정](docs/signing.md)에 `RSI_SIGN_THUMBPRINT`, `RSI_TIMESTAMP_URL`, `--require-trusted` 사용법이 있습니다. 자체 서명만으로 Windows 신뢰나 SmartScreen 통과가 보장되지는 않습니다.
-- **Studio 자체 설치 파일**은 저장소 루트에서 `.\examples\studio\build.ps1`로 만듭니다. 시작 메뉴 바로가기, 선택형 설명서, JS로 생성하는 INI 파일과 Windows 설치된 앱 등록을 포함합니다.
+- **Studio 자체 설치 파일**은 저장소 루트에서 `.\examples\studio\build.ps1`로 EXE를, `.\examples\studio-msi\build.ps1`로 사용자용 MSI를 만듭니다. [별도 서비스 예제](examples/windows-service/)는 Rust로 작성한 서비스를 모든 사용자용 MSI로 패키징합니다.
 - **자동 테스트**는 `cargo test --locked`로 실행합니다. 테스트용 루프백 서버와 임시 키를 사용해 실제 서명, 파일 변조, 오프라인 Cargo 빌드, 설치 충돌, 복구와 제거를 점검합니다. UI 테스트는 Playwright와 Chromium을 준비한 후 `node ui/studio.test.cjs`로 실행합니다.
 
-[프로젝트 형식과 CLI · JavaScript](docs/authoring.md) · [기능 조사와 현재 범위](docs/design.md) · [OTA 설정](docs/remote.md) · [서명 운영](docs/signing.md)
+[프로젝트 형식과 CLI · JavaScript](docs/authoring.md) · [기능 조사와 구현 범위](docs/design.md) · [OTA 설정](docs/remote.md) · [MSI와 서비스](docs/msi.md) · [드라이버](docs/drivers.md) · [서명 운영](docs/signing.md)

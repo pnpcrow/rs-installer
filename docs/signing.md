@@ -1,6 +1,6 @@
 # Windows 설치 파일 서명
 
-빌드 과정에서 앱 파일과 프로젝트 정보를 EXE에 넣은 뒤 Authenticode SHA-256 서명을 추가합니다. 서명된 파일을 다시 열어 검증하고 성공한 파일만 배포 경로에 저장합니다.
+빌드 과정에서 앱 파일과 프로젝트 정보를 EXE 또는 MSI에 넣은 뒤 Authenticode SHA-256 서명을 추가합니다. 서명된 파일을 다시 열어 검증하고 성공한 파일만 배포 경로에 저장합니다.
 
 ## 로컬 테스트
 
@@ -8,9 +8,24 @@
 
 - 개인키는 [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)의 현재 사용자 범위로 암호화됩니다. 일반적으로 같은 PC의 같은 Windows 사용자만 다시 사용할 수 있습니다. 해당 사용자 권한으로 실행되는 다른 프로그램도 키를 사용할 수 있습니다.
 - `.rs-installer/`를 커밋하거나 배포하지 마세요. 키는 서명 시 메모리에서 불러오며 명령행에 전달하지 않습니다.
-- 손상되거나 만료된 키가 있으면 빌드가 중단됩니다. 교체하려면 보관할 키를 프로젝트 외부의 안전한 위치로 옮긴 뒤 다시 빌드하세요. 인증서 지문이 바뀌면 기존 설치에 대한 업그레이드가 차단됩니다. 인증서 교체 전에 기존 버전의 제거와 새 버전의 설치 절차를 준비하세요.
+- 손상되거나 만료된 키가 있으면 빌드가 중단됩니다. 교체하려면 보관할 키를 프로젝트 외부의 안전한 위치로 옮긴 뒤 다시 빌드하세요. EXE 형식은 서명 인증서가 바뀌면 기존 설치를 업그레이드할 수 없으므로 교체 전에 기존 버전의 제거와 새 버전의 설치 절차를 준비하세요.
 
 자체 서명은 파일 변경을 확인할 수 있지만 배포자 신원을 보증하지 않습니다. Windows에서 신뢰하지 않는 인증서는 검증 결과에 `trusted: false`로 표시됩니다. 테스트 배포 시에는 신뢰할 수 있는 별도 경로로 받은 인증서 지문과 `certificate_sha256`을 대조하세요.
+
+## MSI 서명과 배포
+
+같은 프로젝트에서 EXE와 MSI를 빌드하면 기존 키를 공유합니다. 새 MSI 프로젝트의 기본 명령은 다음과 같습니다.
+
+```powershell
+rsi init .\demo --id my-app --package-format msi --scope user
+rsi build .\demo
+rsi verify .\demo\dist\my-app-1.0.0-user.msi
+```
+
+- 설치 데이터베이스와 파일을 압축한 CAB를 [한 MSI 안에 담아 서명](https://learn.microsoft.com/en-us/windows/win32/msi/authoring-a-fully-verified-signed-installation)합니다. EXE에는 PE 인증서 테이블을 사용하고 MSI에는 Windows Installer의 서명 스트림을 사용합니다.
+- 서명 후 MSI 테이블이나 포함된 파일을 바꾸면 검증이 실패합니다. [관리자 설치 이미지 생성](https://learn.microsoft.com/en-us/windows/win32/msi/digital-signatures-and-windows-installer)도 원본 MSI의 서명을 제거합니다. 최종 배포본을 기준으로 검증하세요.
+- Windows Installer를 직접 실행하면 `rsi verify`의 인증서 지문 검사가 자동으로 적용되지 않습니다. 배포 자동화에서는 설치 전에 `rsi verify <패키지.msi> --require-trusted --certificate-sha256 <예상 지문>`을 실행하고 검증에 실패하면 중단하세요.
+- MSI의 코드 서명은 개별 드라이버 패키지의 서명이나 관리자 승인을 대신하지 않습니다. 드라이버 카탈로그와 Windows 드라이버 서명 정책은 별도로 적용됩니다.
 
 ## 정식 배포
 

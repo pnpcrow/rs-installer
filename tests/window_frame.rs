@@ -31,8 +31,9 @@ use windows_sys::{
             FindWindowExW, FindWindowW, GWL_STYLE, GetClientRect, GetWindowLongW, GetWindowRect,
             GetWindowThreadProcessId, HTCAPTION, IsIconic, IsZoomed, PostMessageW, SC_MAXIMIZE,
             SC_MINIMIZE, SC_RESTORE, SC_SIZE, SMTO_ABORTIFHUNG, SW_HIDE, SW_SHOWMAXIMIZED,
-            SendMessageTimeoutW, WM_CLOSE, WM_NCLBUTTONDBLCLK, WM_SYSCOMMAND, WS_CAPTION,
-            WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+            SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SendMessageTimeoutW,
+            SetWindowPos, WM_CLOSE, WM_NCLBUTTONDBLCLK, WM_SYSCOMMAND, WS_CAPTION, WS_MAXIMIZEBOX,
+            WS_MINIMIZEBOX, WS_THICKFRAME,
         },
     },
     core::w,
@@ -256,6 +257,40 @@ impl Wizard {
         }
     }
 
+    fn check_resize(&self, hwnd: HWND, title: &str, original: Frame) -> Result<()> {
+        // SetWindowPos takes outer dimensions. Use the measured frame in
+        // this thread's DPI context, not a hard-coded scale or border size.
+        for (dw, dh) in [(80, 48), (0, 0)] {
+            let width = original.width + dw;
+            let height = original.height + dh;
+            ensure!(self.owns(hwnd), "Wizard window changed");
+            // SAFETY: resize only this test's window on the private desktop.
+            // No activation, cursor movement, or simulated pointer input.
+            let ok = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    ptr::null_mut(),
+                    0,
+                    0,
+                    width + original.horizontal,
+                    height + original.vertical,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                )
+            };
+            ensure!(ok != 0, "{}", io::Error::last_os_error());
+            // observe waits for the WebView and client rects to agree.
+            // Fractional DPI conversion can round the outer edges by a pixel.
+            let (current, resized) = self.observe(title)?;
+            ensure!(current == hwnd, "Wizard window replaced during resize");
+            ensure!(
+                resized.width.abs_diff(width) <= 1 && resized.height.abs_diff(height) <= 1,
+                "Expected client and WebView {width}x{height}, got {resized:?}"
+            );
+            ensure!(unsafe { IsZoomed(hwnd) } == 0, "Unexpected maximization");
+        }
+        Ok(())
+    }
+
     fn command(&self, hwnd: HWND, message: u32, command: u32) -> Result<()> {
         ensure!(self.owns(hwnd), "Wizard window changed");
         // SAFETY: only value parameters, synchronously addressed to this test
@@ -358,6 +393,7 @@ fn signed_wizard_native_and_chromeless_frames() -> Result<()> {
         assert_ne!(frame.style & WS_MINIMIZEBOX, 0);
         assert_eq!(unsafe { IsZoomed(hwnd) }, 0, "initial window state");
         if resizable {
+            wizard.check_resize(hwnd, &title, frame)?;
             wizard.command(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE)?;
             assert_ne!(unsafe { IsZoomed(hwnd) }, 0, "normal maximize command");
             wizard.command(hwnd, WM_SYSCOMMAND, SC_RESTORE)?;

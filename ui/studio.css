@@ -452,6 +452,15 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .app-icon {background:var(--project-icon) center/contain no-repeat;display:inline-block;flex:none}
 .wizard .window-tools {position:absolute;inset:0 0 auto;display:flex;align-items:flex-start;z-index:5;height:34px}
 .window-tools .drag-region {flex:1;height:100%;cursor:move}
+.resize-grip {
+  position:absolute;right:0;bottom:0;z-index:5;width:26px;height:26px;
+  color:var(--muted);cursor:nwse-resize;
+  background:linear-gradient(135deg,transparent 32%,color-mix(in srgb,var(--background) 90%,transparent) 51%)
+}
+.resize-grip svg {display:block;pointer-events:none}
+.resize-grip:hover {color:var(--accent)}
+.preview-frame .resize-grip {cursor:default}
+.preview-frame .resize-grip:hover {color:var(--muted)}
 .window-actions {
   display:flex;flex:none;overflow:hidden;border-bottom-left-radius:min(var(--radius),12px);
   background:color-mix(in srgb,var(--background) 92%,transparent);color:var(--foreground);

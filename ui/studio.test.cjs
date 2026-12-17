@@ -96,6 +96,8 @@ async function run(browser) {
     assert.equal(await sidebar(),side,'sidebar width changed at '+project.steps[index].kind);
   }
   await click('choose:0');
+  const grip=page.locator('.resize-grip');
+  assert.equal(await grip.count(),0);
   assert(await bind('theme.resizable').isChecked());
   await bind('theme.resizable').uncheck();
   assert.equal(await page.locator('.window-caption .caption-actions.fixed').count(),1);
@@ -108,7 +110,10 @@ async function run(browser) {
   assert.equal(await bind('theme.welcome_art').count(),0);
   await page.locator('.step-settings > summary').click();
   await screenshot('studio-poster');
+  assert(await grip.isVisible());
+  assert.equal(await grip.evaluate(g=>getComputedStyle(g).cursor),'default');
   await bind('theme.resizable').uncheck();
+  assert.equal(await grip.count(),0);
   assert.equal(await btn('window-maximize').count(),0);
   await screenshot('studio-fixed');
   await bind('theme.content_position').selectOption('left');
@@ -249,6 +254,15 @@ async function run(browser) {
   await init('wizard',{project:studioSetup,detection:fresh});
   assert.equal(await page.locator('.wizard.poster.chromeless .backdrop.builtin').count(),1);
   const controls=page.locator('.window-actions');
+  const assertGrip=async()=>{
+    assert(await grip.evaluate(g=>{
+      const r=g.getBoundingClientRect();
+      const next=document.querySelector('[data-action=next]').getBoundingClientRect();
+      return r.width>=24 && r.height>=24 && r.right===innerWidth && r.bottom===innerHeight
+        && (next.right<=r.left || next.bottom<=r.top) && getComputedStyle(g).cursor==='nwse-resize'
+        && document.elementFromPoint(innerWidth-10,innerHeight-10)===g;
+    }));
+  };
   const assertGroup=async count=>{
     assert.equal(await controls.locator('button').count(),count);
     assert(await controls.evaluate(group=>{
@@ -263,13 +277,40 @@ async function run(browser) {
     }));
   };
   await assertGroup(3);
+  await assertGrip();
   await screenshot('studio-setup');
   const topRight={x:672,y:0,width:148,height:44};
   await screenshot('controls-resizable',topRight);
+  const corner={x:660,y:446,width:160,height:94};
+  await screenshot('grip',corner);
+  const resizeCount=()=>page.evaluate(()=>messages.filter(m=>m.action==='window-resize').length);
+  const normal=await grip.evaluate(g=>getComputedStyle(g).color);
+  await grip.hover();
+  assert.notEqual(await grip.evaluate(g=>getComputedStyle(g).color),normal);
+  await screenshot('grip-hover',corner);
+  await grip.dispatchEvent('mousedown',{button:2});
+  assert.equal(await resizeCount(),0);
+  await page.mouse.down();
+  assert.deepEqual(await last(),{action:'window-resize'});
+  await page.mouse.up();
+  await btn('window-maximize').focus();
+  await receive({type:'window-state',maximized:true});
+  assert(await grip.isHidden());
+  assert.equal(await btn('window-maximize').getAttribute('title'),'이전 크기로 복원');
+  assert(await btn('window-maximize').evaluate(b=>b===document.activeElement));
+  await grip.dispatchEvent('mousedown',{button:0});
+  assert.equal(await resizeCount(),1);
+  await click('next');
+  assert(await grip.isHidden());
+  await receive({type:'window-state',maximized:false});
+  assert.equal(await btn('window-maximize').getAttribute('title'),'최대화');
+  await assertGrip();
+  await page.mouse.move(10,100);
   const fixed=structuredClone(studioSetup);
   fixed.theme.resizable=false;
   await init('wizard',{project:fixed,detection:fresh});
   await assertGroup(2);
+  assert.equal(await grip.count(),0);
   assert.equal(await btn('window-maximize').count(),0);
   await screenshot('fixed-setup');
   await screenshot('controls-fixed',topRight);
@@ -290,6 +331,7 @@ async function run(browser) {
   fixed.theme.chromeless=false;
   await init('wizard',{project:fixed,detection:fresh});
   assert.equal(await controls.count(),0);
+  assert.equal(await grip.count(),0);
   assert(await fullscreenBlocked());
   for(const layout of ['top','sidebar','minimal']){
     for(const resizable of [true,false]){
@@ -297,6 +339,8 @@ async function run(browser) {
       Object.assign(sample.theme,{layout,resizable,chromeless:true});
       await init('wizard',{project:sample,detection:fresh});
       await assertGroup(resizable?3:2);
+      if(resizable) await assertGrip();
+      else assert.equal(await grip.count(),0);
       const group=await controls.boundingBox();
       const label=await page.locator(layout==='top'?'.wizard>aside .version':'.wizard header span').boundingBox();
       assert(label.x+label.width<=group.x||label.y>=group.y+group.height);
@@ -307,6 +351,8 @@ async function run(browser) {
   }
   await page.mouse.move(10,100);
   delete poster.theme.resizable; // Older projects remain resizable.
+  await init('wizard',{project:poster,detection:fresh,maximized:true});
+  assert(await grip.isHidden());
   await init('wizard',{project:poster,detection:fresh});
   await assertGroup(3);
   await screenshot('poster');
@@ -325,6 +371,7 @@ async function run(browser) {
     poster.theme.content_position=dir;
     await init('wizard',{project:poster,detection:fresh});
     for(let i=0;i<4;i++){
+      await assertGrip();
       const rect=await page.locator('.wizard-main').boundingBox();
       const bg=await page.locator('.backdrop').boundingBox();
       assert(dir==='left'?rect.x+rect.width<=bg.x+.1:bg.x+bg.width<=rect.x+.1);

@@ -6,7 +6,7 @@
   "app": {
     "id": "dev.pnpcrow.rs-studio-msi",
     "name": "RS Installer Studio MSI",
-    "version": "0.6.1",
+    "version": "0.6.2",
     "publisher": "pnpcrow",
     "description": "그래픽 편집기와 명령줄 도구로 Windows 설치 프로젝트를 만들고 배포합니다.",
     "install_dir": "RS Installer Studio MSI"

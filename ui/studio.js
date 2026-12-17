@@ -47,6 +47,7 @@ const paths = {
   terminal:'M4 5l7 7-7 7m9 0h7', alert:'M12 3 2 21h20zM12 9v4m0 4v.1',
   screen:'M2 4h20v13H2zM12 17v4m-5 0h10',
   maximize:'M5 5h14v14H5z',
+  restore:'M5 8h11v11H5zM8 8V5h11v11h-3',
   theme:'M12 2C7 2 2 6 2 12s5 10 10 10c5 0-1-7 4-7 3 0 6 0 6-4s-4-9-10-9ZM6 12h.5M9 7h.5m5.5 0h.5M18 11h.5',
   info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5m0-9v.1',
   grip:'M9 5h.1M15 5h.1M9 12h.1M15 12h.1M9 19h.1M15 19h.1',
@@ -328,17 +329,29 @@ function renderProgress() {
 function appIcon(size) {
   return host.icon_preview ? `<span class="app-icon" style="width:${size}px;height:${size}px" aria-hidden="true"></span>` : icon('modules',size);
 }
+function maximizeControl() {
+  const en=language()==='en';
+  return host.mode==='wizard' && host.maximized
+    ? ['restore',en?'Restore':'이전 크기로 복원'] : ['maximize',en?'Maximize':'최대화'];
+}
 function windowControls() {
   const en=language()==='en';
   const inPreview=host.mode==='studio';
+  const [glyph,label]=maximizeControl();
+  const grip=project.theme.resizable?`<span class="resize-grip" aria-hidden="true"
+    title="${en?'Drag to resize':'드래그하여 창 크기 조절'}" ${!inPreview && host.maximized?'hidden':''}>
+    <svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+      <path d="M6 21 21 6M12 21 21 12M18 21 21 18"/>
+    </svg>
+  </span>`:'';
   return `<div class="window-tools">
     <div class="drag-region" aria-hidden="true"></div>
     <div class="window-actions" role="group" aria-label="${en?'Window controls':'창 제어'}">
       ${button('window-minimize','minus','',en?'Minimize':'최소화','',inPreview)}
-      ${project.theme.resizable?button('window-maximize','maximize','',en?'Maximize or restore':'최대화 또는 복원','',inPreview):''}
+      ${project.theme.resizable?button('window-maximize',glyph,'',label,'',inPreview):''}
       ${button('window-close','close','',en?'Close':'닫기')}
     </div>
-  </div>`;
+  </div>${grip}`;
 }
 function wizard(index) {
   const {theme} = project;
@@ -1359,7 +1372,11 @@ function studioAction(key,arg,idx) {
 }
 
 document.addEventListener('mousedown',e=>{
-  if(host?.mode==='wizard' && project.theme.chromeless && e.button===0 && e.target.closest('.drag-region')){
+  if(host?.mode!=='wizard' || !project.theme.chromeless || e.button!==0) return;
+  if(project.theme.resizable && !host.maximized && e.target.closest('.resize-grip')){
+    e.preventDefault();
+    send('window-resize');
+  } else if(e.target.closest('.drag-region')){
     e.preventDefault();
     if(e.detail===2) {
       if(project.theme.resizable) send('window-maximize');
@@ -1549,6 +1566,17 @@ window.receive = data => {
     history=[saved];
     resetWizard();
     render();
+  } else if(data.type==='window-state' && host.mode==='wizard') {
+    // Don't rebuild the form or lose focus when Windows maximizes or restores.
+    host.maximized=data.maximized;
+    const grip=$('.resize-grip'), toggle=$('[data-action="window-maximize"]');
+    if(grip) grip.hidden=host.maximized;
+    if(toggle) {
+      const [glyph,label]=maximizeControl();
+      toggle.innerHTML=icon(glyph);
+      toggle.title=label;
+      toggle.setAttribute('aria-label',label);
+    }
   } else if(data.type==='close') {
     closeWindow();
   } else if(data.type==='progress') {

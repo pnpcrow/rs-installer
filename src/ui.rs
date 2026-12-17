@@ -59,7 +59,7 @@ mod desktop {
         event::{Event, WindowEvent},
         event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
         platform::windows::{IconExtWindows, WindowBuilderExtWindows},
-        window::{Icon, WindowBuilder},
+        window::{Icon, ResizeDirection, WindowBuilder},
     };
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
@@ -489,7 +489,7 @@ mod desktop {
     }
 
     fn launch(mut root: PathBuf, mut wizard: Option<Wizard>) -> Result<Value> {
-        let initial = init(&root, wizard.as_mut())?;
+        let mut initial = init(&root, wizard.as_mut())?;
         let studio = wizard.is_none();
         let theme = wizard.as_ref().map(|w| &w.bundle.source.project.theme);
         let chromeless = theme.is_some_and(|t| t.chromeless);
@@ -554,6 +554,7 @@ mod desktop {
         let worker = events.create_proxy();
         let mut busy = false;
         let mut started = false;
+        let mut maximized = false;
         let cancel = Arc::new(AtomicBool::new(false));
         events.run(move |event, _, flow| {
             *flow = ControlFlow::Wait;
@@ -564,6 +565,17 @@ mod desktop {
                 }
             };
             match event {
+                Event::WindowEvent {
+                    event: WindowEvent::Resized(_),
+                    ..
+                } if started && chromeless && resizable && !window.is_minimized() => {
+                    // Windows can also maximize/restore the wizard via the system menu.
+                    let current = window.is_maximized();
+                    if current != maximized {
+                        maximized = current;
+                        reply(&json!({"type":"window-state","maximized":maximized}));
+                    }
+                }
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
                     ..
@@ -584,12 +596,17 @@ mod desktop {
                     match action.as_str() {
                         "ready" if !started => {
                             started = true;
+                            maximized = window.is_maximized();
+                            initial["maximized"] = json!(maximized);
                             reply(&initial);
                         }
                         "quit" if !busy => *flow = ControlFlow::Exit,
                         "cancel" => cancel.store(true, Ordering::Relaxed),
                         "window-drag" if chromeless => {
                             let _ = window.drag_window();
+                        }
+                        "window-resize" if chromeless && resizable && !window.is_maximized() => {
+                            let _ = window.drag_resize_window(ResizeDirection::SouthEast);
                         }
                         "window-minimize" if chromeless => window.set_minimized(true),
                         "window-maximize" if chromeless && resizable => {

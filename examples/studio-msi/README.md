@@ -7,7 +7,7 @@ Windows x64에서 저장소 루트를 열고 PowerShell로 실행하세요. 첫 
 .\examples\studio-msi\build.ps1 -RsiPath .\target\release\rsi.exe
 ```
 
-결과물은 `dist\dev.pnpcrow.rs-studio-msi-0.6.1-user.msi`입니다. 빌드 스크립트는 지정한 실행 파일을 패키지 안에 `rsi.exe`로 넣고 같은 파일로 MSI를 빌드합니다. [서명 설정](../../docs/signing.md)에 따라 개발 키 또는 배포 인증서를 사용합니다. 빌드 과정에서 MSI를 설치하지 않습니다.
+결과물은 `dist\dev.pnpcrow.rs-studio-msi-0.6.2-user.msi`입니다. 빌드 스크립트는 지정한 실행 파일을 패키지 안에 `rsi.exe`로 넣고 같은 파일로 MSI를 빌드합니다. [서명 설정](../../docs/signing.md)에 따라 개발 키 또는 배포 인증서를 사용합니다. 빌드 과정에서 MSI를 설치하지 않습니다.
 
 - 필수 모듈 `core`에는 Studio와 CLI가 포함됩니다. Studio를 실행하려면 Microsoft Edge WebView2 Runtime이 필요합니다.
 - 선택 모듈 `guide`는 기본적으로 설치되며 `docs\README.md`에서 설명서를 열 수 있습니다.

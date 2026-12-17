@@ -1,10 +1,23 @@
 # RS Installer Studio
 
-Windows x64용 설치 파일을 만드는 Rust 도구입니다. `rsi.exe` 하나에 프로젝트 편집기, 명령줄 도구, JavaScript 엔진, 설치 마법사가 들어 있습니다. 제작한 설치 파일은 별도 Node.js 설치 없이 실행됩니다.
+**한 프로젝트에서 Windows용 EXE와 MSI를 함께 만드세요.** RS Installer Studio는 Rust로 만든 설치 패키지 제작 도구입니다. 화면 편집기에서 설치 단계를 구성하고, JavaScript로 앱별 설치 동작을 작성하고, CLI로 같은 프로젝트의 빌드와 서명 검증을 자동화할 수 있습니다.
 
-**0.8.0**부터 Studio는 한 프로젝트로 서명된 EXE와 MSI를 함께 만듭니다. 두 파일을 열면 같은 설치 마법사가 나타나고, 한쪽으로 설치한 앱을 다른 형식으로 복구하거나 업데이트할 수 있습니다. 사용자용은 JS·OTA·소스 빌드를, 모든 사용자용은 Windows 서비스와 드라이버 패키지 배치를 지원합니다. [공통 기능과 범위별 조건](docs/msi.md)을 확인하세요.
+[**최신 버전 다운로드**](https://github.com/pnpcrow/rs-installer/releases/latest) · [첫 프로젝트 만들기](#첫-프로젝트-만들기) · [CLI와 JavaScript](docs/authoring.md) · [EXE·MSI 기능표](docs/msi.md)
+
+Windows 10/11 x64에서 **EXE 또는 MSI 중 하나만** 설치하면 됩니다. 두 파일은 같은 마법사를 열고 같은 앱으로 등록됩니다. 그래픽 화면에는 Microsoft Edge WebView2 Runtime이 필요합니다. JavaScript 엔진은 내장되어 있어 Node.js를 따로 설치할 필요가 없습니다.
+
+> **v0.8.0 서명 안내** · 이 버전은 개발용 자체 서명 인증서를 사용합니다. Windows가 게시자를 신뢰하지 않을 수 있습니다. [릴리스의 SHA-256 체크섬](https://github.com/pnpcrow/rs-installer/releases/tag/v0.8.0)과 [서명 안내](docs/signing.md)를 확인하세요.
 
 ![테마와 단계별 문구를 편집하는 Studio](docs/studio.png)
+
+## 설치 프로젝트에서 할 수 있는 일
+
+- **선택한 모듈만 다운로드** · 언어 팩이나 대용량 자료를 [OTA 모듈](docs/remote.md)로 지정하면 설치 중에 필요한 파일만 받고 SHA-256을 확인합니다.
+- **설치 PC에서 소스 빌드** · 사용자 동의를 받은 뒤 검증한 소스 ZIP을 빌드하고 지정한 결과물만 설치합니다.
+- **기존 앱 유지 관리** · 설치된 버전을 감지해 복구, 재설치, 업데이트, 다운그레이드를 안내합니다. [설정 이전 규칙](docs/maintenance.md)과 [업데이트 후 앱 재실행](docs/autoupdate.md)도 구성할 수 있습니다.
+- **시스템 구성 요소 배포** · 모든 사용자용 패키지에 [Windows 서비스](docs/msi.md#win32-서비스)와 [드라이버 파일](docs/drivers.md)을 포함할 수 있습니다. 드라이버 적용에는 별도 관리자 작업이 필요합니다.
+
+## 설치 화면 디자인
 
 새 프로젝트는 주황색 페리스 테마로 시작합니다. 사이드바의 너비는 모든 단계에서 창의 38%로 유지됩니다. **디자인 → 전체 테마 → 포스터**를 선택하면 일러스트 옆에 설명과 버튼을 배치할 수 있습니다. [설치 화면과 앱 아이콘](docs/themes.md)에서 크롬리스 창, 배경 이미지, 자동 아이콘 선택과 테마 8종을 살펴보세요.
 

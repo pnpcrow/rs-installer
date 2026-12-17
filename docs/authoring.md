@@ -30,7 +30,7 @@
 | `shortcuts` | 예시 항목 `{"location":"start_menu","name":"Notes","path":"bin/notes.exe"}`. `desktop`도 지원 |
 | `registry` | 현재 사용자 HKCU 또는 모든 사용자용 MSI의 HKLM 문자열 값. 유지할 설정 예시 `{"key":"Software\\Example\\Notes","name":"Theme","value":"light","preserve":true}` |
 
-단계는 `welcome`, `license`, `components`, `directory`, `review`, `custom`, `install`, `finish` 중에서 선택합니다. `custom`은 여러 개 둘 수 있습니다. 최소 한 개의 사전 단계 뒤에 `install`과 `finish`를 순서대로 둡니다. `license.body`에 사용권 전문을 넣으면 동의가 필요합니다. 문구에 `{name}`, `{version}`, `{publisher}`, `{description}`, `{directory}`를 쓸 수 있습니다. 레지스트리 값에서는 이름, 버전, 설치 경로를 지원합니다.
+단계는 `welcome`, `license`, `components`, `directory`, `review`, `custom`, `install`, `finish` 중에서 선택합니다. `custom`은 여러 개 둘 수 있습니다. 최소 한 개의 사전 단계 뒤에 `install`과 `finish`를 순서대로 둡니다. 선택 사항인 [사용권 계약](eula.md)은 `steps`의 `license` 단계에 전문을 저장하며 `welcome` 바로 뒤에 위치합니다. 시작 단계가 없으면 첫 단계입니다. 문구에 `{name}`, `{version}`, `{publisher}`, `{description}`, `{directory}`를 쓸 수 있습니다. 레지스트리 값에서는 이름, 버전, 설치 경로를 지원합니다.
 
 `kind: "local"` 모듈은 `path` 아래 파일을 재귀적으로 포함합니다. 폴더 입력에서는 `target`이 대상 폴더이고 빈 값은 설치 루트입니다. 단일 파일 입력에서는 `target`이 새 파일명까지 포함한 경로이고 빈 값은 원래 파일명입니다. 심볼릭 링크·정션·상위 경로와 키 파일은 패키지에 넣을 수 없습니다. 동일 대상 파일에 두 번 쓰면 중단됩니다. 원격 모듈은 [다운로드·소스 빌드](remote.md)를 참고하세요.
 
@@ -42,6 +42,7 @@
 | --- | --- |
 | `rsi schema` | 프로젝트의 JSON Schema 출력 |
 | `rsi themes` | 스튜디오와 공유하는 테마 템플릿의 ID, 표시 이름, 전체 설정을 JSON 배열로 출력 |
+| `rsi eula <폴더>` | 현재 사용권 계약 단계 또는 `null` 출력. `--standard`로 기본 문안 적용, `--file <경로>`로 자체 약관 불러오기, `--remove`로 삭제 |
 | `rsi get <폴더> [/app/version]` | 전체 또는 JSON Pointer로 선택한 값 읽기 |
 | `rsi set <폴더> /app/version -` | 기존 값을 JSON으로 교체. 마지막 인수가 `-`이면 표준 입력을 읽음 |
 | `rsi apply <폴더>` | stdin의 JSON Merge Patch 적용. 객체는 병합, 배열은 전체 교체, null은 필드 제거 |

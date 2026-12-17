@@ -269,7 +269,7 @@ pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
         "driver_application":"separate",
         "modules":modules,"requirements":p.requirements,"requires_build_consent":build,
         "autoupdate":auto,
-        "requires_license":action!=Operation::Repair && autoupdate::requires_license(p, previous.as_ref(), opts.autoupdate),"shortcuts":p.shortcuts,"registry":p.registry,
+        "requires_license":autoupdate::requires_license(p, previous.as_ref(), action, opts.autoupdate),"shortcuts":p.shortcuts,"registry":p.registry,
         "register_uninstaller":p.register_uninstaller}),
     )
 }
@@ -438,9 +438,8 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
             "소스 빌드에는 명시적 동의가 필요합니다 (--allow-build)."
         );
         ensure!(
-            op == Operation::Repair
-                || opts.accept_license
-                || !autoupdate::requires_license(&p, previous.as_ref(), opts.autoupdate),
+            opts.accept_license
+                || !autoupdate::requires_license(&p, previous.as_ref(), op, opts.autoupdate),
             "사용권 계약에 동의해야 합니다 (--accept-license)."
         );
         fs::create_dir_all(parent)?;

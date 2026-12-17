@@ -1,0 +1,19 @@
+{name} End User License Agreement
+Provider  {publisher}
+
+This agreement sets out the terms for installing and using {name}. You may cancel installation if you do not agree.
+
+1. Scope of use
+The provider grants you a nonexclusive license to install and use the software. If your purchase or subscription specifies a limit on devices, users, or the period of use, those terms apply.
+
+2. Rights and restrictions
+The provider or the respective rights holders own the copyright in the software. Unless applicable law or a separate agreement permits it, you may not copy the software for distribution or sell it without the rights holder’s permission.
+
+3. Third-party components
+Open source and other third-party components are governed by their respective licenses. This agreement does not limit the rights granted by those licenses.
+
+4. Updates
+This agreement covers updates unless separate terms are provided. If an update requires acceptance of new terms, you can review the changes and decide whether to proceed.
+
+5. Ending use and your rights
+You may stop using the software by uninstalling it. This agreement does not limit any rights or remedies guaranteed to you by applicable law.

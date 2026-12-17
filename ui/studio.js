@@ -74,6 +74,9 @@ const wizardText = {
     commands:'소스 빌드 명령 확인', permission:'소스 빌드 권한',
     allowBuild:'게시자와 소스를 확인했으며, 내 사용자 권한으로 빌드 명령을 실행하는 데 동의합니다.',
     accept:'사용권 계약에 동의합니다.', required:'필수', dependency:'의존성',
+    readTerms:'약관을 끝까지 스크롤해 주세요.', termsRead:'약관을 모두 확인한 뒤 동의해 주세요.',
+    termsAccepted:'동의하셨습니다. 다음으로 진행할 수 있습니다.',
+    emptyTerms:'약관 본문이 비어 있습니다. 설치를 진행할 수 없습니다.',
     folder:'설치 폴더', browse:'찾아보기', choose:'폴더 선택',
     installing:'설치 중', failed:'설치 실패', complete:'설치 완료', preparing:'설치 파일을 준비하고 있습니다.',
     done:'마침', next:'다음', previous:'이전', close:'닫기', exit:'미리 보기 종료', cancel:'취소', retry:'다시 시도',
@@ -103,6 +106,9 @@ const wizardText = {
     commands:'Review source build commands', permission:'Permission to build from source',
     allowBuild:'I have checked the publisher and source code. I agree to run these build commands with my user permissions.',
     accept:'I accept the license agreement.', required:'Required', dependency:'Dependency',
+    readTerms:'Scroll to the end of the agreement.', termsRead:'Review the terms before accepting.',
+    termsAccepted:'Agreement accepted. You can continue.',
+    emptyTerms:'The license text is empty. Installation cannot continue.',
     folder:'Installation folder', browse:'Browse', choose:'Choose a folder',
     installing:'Installing', failed:'Installation failed', complete:'Installation complete', preparing:'Preparing installation files.',
     done:'Finish', next:'Next', previous:'Back', close:'Close', exit:'Exit preview', cancel:'Cancel', retry:'Retry',
@@ -210,6 +216,8 @@ function setDetection(data) {
 function chooseMode(mode) {
   wiz.mode=mode;
   wiz.acceptLicense=wiz.acceptRollback=wiz.allowBuild=false;
+  wiz.licenseRead=false;
+  wiz.licenseDirectory=null;
   // Rebuild the runtime sequence on each choice, leaving authored steps intact.
   // Restoring missing files does not introduce new license terms.
   const steps=mode==='repair'?project.steps.filter(s=>s.kind!=='license'):project.steps;
@@ -298,8 +306,10 @@ function buildConsent() {
 function wizardContents(step) {
   switch (step.kind) {
     case 'maintenance': return maintenance();
-    case 'license': return `<div class="license-text" tabindex="0">${h(insertVariables(step.body))}</div>
-      ${check('agree-license',t('accept'),wiz.acceptLicense)}`;
+    case 'license': return `<div class="license-text" role="region" aria-label="${t('license')}" tabindex="0"
+      aria-describedby="license-status">${h(insertVariables(step.body))}</div>
+      <div class="license-status" id="license-status" role="status">${icon('down',15)}${t('readTerms')}</div>
+      ${check('agree-license',t('accept'),wiz.acceptLicense,!wiz.licenseRead)}`;
     case 'components': {
       const ids = selectedIds();
       const deps = new Set(selection().flatMap(m => m.depends));
@@ -394,7 +404,7 @@ function wizard(index) {
         <span>${String(index+1).padStart(2,'0')} / ${String(steps.length).padStart(2,'0')}</span>
         <div>${steps.map((_,i)=>`<i class="${i<=index?'passed':''}"></i>`).join('')}</div>
       </header>
-      <section>
+      <section${step.kind==='license'?' class="license-page"':''}>
         <div>
           ${finish?`<div class="success">${icon('finish',42)}</div>`:''}
           <h1>${h(insertVariables(step.title)||label)}</h1>
@@ -414,9 +424,46 @@ function wizard(index) {
     </div>
   </article>`;
 }
+// Measure the rendered text, including wrapped lines, at the current window size.
+// A short agreement already in full view needs no artificial scrolling.
+const licenseObserver=new ResizeObserver(checkLicenseEnd);
+function checkLicenseEnd() {
+  const text=$('.license-text');
+  if(!text || !text.clientHeight) return;
+  const editing=!!text.closest('#canvas-view');
+  if(!editing && wiz.licenseRead) return;
+  const empty=!text.textContent.trim();
+  const reached=!empty && text.scrollHeight-text.scrollTop-text.clientHeight<=1;
+  if(reached && !editing) {
+    wiz.licenseRead=true;
+    wiz.licenseDirectory=wiz.directory;
+  }
+  const status=$('#license-status');
+  const key=empty?'emptyTerms':reached?'termsRead':'readTerms';
+  if(status.dataset.state!==key) {
+    status.dataset.state=key;
+    status.innerHTML=icon(empty?'alert':reached?'check':'down',15)+t(key);
+    $('[data-action=agree-license]').disabled=!reached;
+  }
+}
+function observeLicense() {
+  licenseObserver.disconnect();
+  const text=$('.license-text');
+  if(!text) return;
+  if(wiz.licenseRead) {
+    $('#license-status').innerHTML=icon('check',15)+t(wiz.acceptLicense?'termsAccepted':'termsRead');
+    return;
+  }
+  text.addEventListener('scroll',checkLicenseEnd,{passive:true});
+  licenseObserver.observe(text);
+  checkLicenseEnd();
+}
 function refreshWizard() {
   const el = $('#wizard');
-  if (el) el.innerHTML = wizard(wiz.step);
+  if (el) {
+    el.innerHTML = wizard(wiz.step);
+    observeLicense();
+  }
 }
 function goTo(index) {
   wiz.step=index;
@@ -479,11 +526,21 @@ function applyDirectory() {
   goTo(0);
   return true;
 }
+function termsChanged() {
+  const index=wiz.steps.findIndex(step=>step.kind==='license');
+  if(index<0 || !wiz.licenseRead || wiz.licenseDirectory===wiz.directory) return false;
+  const step=wiz.steps[index];
+  if(![step.title,step.body].some(text=>text?.includes('{directory}'))) return false;
+  wiz.licenseRead=wiz.acceptLicense=false;
+  goTo(index);
+  return true;
+}
 function startInstall() {
   if (wiz.running || wiz.probe) return;
   if (wiz.mode==='rollback'&&!wiz.acceptRollback) return goTo(0);
   if (!selection().length) return notice(t('noModules'));
-  if (wiz.steps.some(s=>s.kind==='license')&&!wiz.acceptLicense) return notice(t('noLicense'));
+  if (termsChanged()) return;
+  if (wiz.steps.some(s=>s.kind==='license')&&(!wiz.licenseRead||!wiz.acceptLicense)) return notice(t('noLicense'));
   if (needsBuildConsent()&&!wiz.allowBuild) {
     const approval=ask(t('permission'),certificate()+buildConsent(),t('proceed'),()=>{
       wiz.allowBuild=true;
@@ -537,7 +594,12 @@ function wizardAction(key, arg, el) {
         $('[data-action=next]').disabled=!wiz.allowBuild;
       }
       break;
-    case 'agree-license':wiz.acceptLicense=el.checked; refreshWizard(); break;
+    case 'agree-license':
+      if(!wiz.licenseRead || el.disabled) return;
+      wiz.acceptLicense=el.checked;
+      $('#license-status').innerHTML=icon('check',15)+t(wiz.acceptLicense?'termsAccepted':'termsRead');
+      $('[data-action=next]').disabled=!el.checked;
+      break;
     case 'module': {
       if(wiz.mode==='repair') return;
       const id=project.modules[arg].id;
@@ -552,7 +614,9 @@ function wizardAction(key, arg, el) {
     case 'browse': if (!preview) send('browse'); break;
     case 'detect': probeDirectory(wiz.probe.directory,true); break;
     case 'next': {
+      if(wiz.steps[wiz.step].kind==='license' && (!wiz.licenseRead||!wiz.acceptLicense)) return;
       if(wiz.probe && (!wiz.probe.result || applyDirectory())) return;
+      if(termsChanged()) return;
       const next=wiz.steps[wiz.step+1];
       if (!next || wiz.done) closeWindow();
       else if (next.kind==='install') startInstall();
@@ -563,6 +627,7 @@ function wizardAction(key, arg, el) {
     case 'previous':
       clearTimeout(wiz.timer);
       wiz.probe=null;
+      if(termsChanged()) return;
       goTo(wiz.step-1);
       break;
     case 'cancel': closeWindow(); break;
@@ -626,24 +691,27 @@ function fixedTail() {
 function navigatorPanel() {
   const modules=tab==='modules', rows = modules ? project.modules : project.steps;
   const index=modules?item:page, last=rows.length-(fixedTail()?3:1), locked=index>last;
+  const pinned=!modules && rows[index]?.kind==='license';
+  const canAddLicense=!modules && !isMsi() && !rows.some(s=>s.kind==='license');
   return `<div class="navigator">
     ${modules ? sideHeader('설치 모듈','add-module','새 모듈 추가') : sideHeader('설치 단계','menu','설치 단계 추가')}
-    ${menuOpen?`<div class="menu">${Object.entries(kinds).filter(([k])=>k==='custom'||!rows.some(s=>s.kind===k))
-        .map(([k,v])=>button('add-step:'+k,k,v)).join('')}</div>`:''}
+    ${menuOpen?`<div class="menu">${Object.entries(kinds).filter(([k])=>k==='license'?canAddLicense:k==='custom'||!rows.some(s=>s.kind===k))
+        .map(([k,v])=>button('add-step:'+k,k,k==='license'?'사용권 계약 (EULA)':v)).join('')}</div>`:''}
     <div class="nav-list">
       ${rows.map((row,i)=>{
         const current=i===(modules?item:page), kind=row.kind;
         const name=modules?row.name:kinds[kind], desc=modules?sourceKinds[kind]:insertVariables(row.title);
-        return `<button data-action="choose:${i}" data-index="${i}" draggable="${i<=last}" class="nav-item ${current?'selected':''}" title="${h(desc)}">
+        return `<button data-action="choose:${i}" data-index="${i}" draggable="${i<=last && kind!=='license'}" class="nav-item ${current?'selected':''}" title="${h(desc)}">
           <span class="thumb">${icon(modules?sourceIcons[kind]:kind,18)}</span>
           <span><strong>${h(name)}</strong><small>${h(desc||'제목 없음')}</small></span>
           <span class="number">${String(i+1).padStart(2,'0')}</span>${icon('grip',15)}
         </button>`;
       }).join('')}
     </div>
+    ${canAddLicense?button('enable-eula','license','사용권 계약 추가','기본 약관으로 EULA 단계 추가','add-eula'):''}
     <div class="actions">
-      ${button('up','up','','위로 이동','',locked||!index)}
-      ${button('down','down','','아래로 이동','',index>=last)}
+      ${button('up','up','','위로 이동','',locked||pinned||!index)}
+      ${button('down','down','','아래로 이동','',pinned||index>=last)}
       <div class="spacer"></div>
       ${button('remove','trash','','선택 항목 삭제','danger',locked||last===0)}
     </div>
@@ -755,6 +823,18 @@ function backdropSettings(style) {
       !hasBackdrop?field('theme.welcome_art','시작 일러스트','select','',{ferris:'꼬마 페리스',package:'패키지 · 사이드바',none:'없음'}):''}
   </div>`;
 }
+function licenseSettings(path) {
+  return `<div class="license-editor">
+    <div class="row"><strong>사용권 전문</strong><div class="spacer"></div>
+      ${button('edit-eula','fit','큰 창에서 편집')}</div>
+    <textarea aria-label="사용권 전문" data-bind="${path}body" spellcheck="false">\n${h(project.steps[page].body)}</textarea>
+    <div class="cols">
+      ${button('standard-eula','refresh','기본 약관','설치 언어의 기본 문안 적용','outline')}
+      ${button('import-eula','open','불러오기','UTF-8 텍스트 파일에서 약관 불러오기','outline')}
+    </div>
+    <small>시작 화면 다음에 표시됩니다. 기본 문안은 예시이므로 배포 전에 검토하세요.</small>
+  </div>`;
+}
 function inspector() {
   const step=project.steps[page], path=`steps.${page}.`;
   const style=project.theme;
@@ -766,7 +846,7 @@ function inspector() {
     <summary class="heading">${icon('project',16)}<strong>단계 속성</strong><div class="spacer"></div>${icon('down',15)}</summary>
     ${!step?'':`<div class="group">
       ${field(path+'title','제목')}
-      ${field(path+'body',step.kind==='license'?'사용권 전문':'본문','area')}
+      ${step.kind==='license'?licenseSettings(path):field(path+'body','본문','area')}
       ${step.kind!=='install'?field(path+'next','버튼 문구','text','자동'):''}
       <details class="tokens"><summary>사용 가능한 변수</summary>
         <p>{name}　{version}　{publisher}<br>{description}　{directory}</p></details>
@@ -1124,10 +1204,12 @@ function render(keepScroll=true) {
     $('#code')?.addEventListener('scroll',syncEditor);
     renderLog();
   }
+  observeLicense();
 }
 function updatePreview() {
   if ($('#canvas-view')) {
     $('#canvas-view').innerHTML=wizard(page);
+    observeLicense();
     const title=$('.nav-item.selected small');
     if (title) title.textContent=insertVariables(project.steps[page].title);
   }
@@ -1216,26 +1298,56 @@ function changeSource(m,kind) {
   else Object.assign(m,{url,sha256,commands:[['cargo','build','--release','--locked']],work_dir:'',
     output:'target/release/app.exe',target:m.target||'app.exe'});
 }
+// Keep the agreement with its welcome page even during reordering. An installer
+// with no welcome page must show the agreement before the other authored steps.
+function placeLicense() {
+  const steps=project.steps, selected=steps[page];
+  const index=steps.findIndex(step=>step.kind==='license');
+  if(index<0) return;
+  const [license]=steps.splice(index,1);
+  steps.splice(steps.findIndex(step=>step.kind==='welcome')+1,0,license);
+  page=steps.indexOf(selected);
+}
+function replaceLicense(body,confirm=false) {
+  const step=project.steps[page];
+  if(step?.kind!=='license'||typeof body!=='string'||body===step.body) return;
+  const apply=()=>{
+    step.body=body;
+    remember();
+    resetWizard();
+    render();
+  };
+  if(confirm && step.body.trim() && !Object.values(host.eula_templates).includes(step.body))
+    ask('사용권 전문 바꾸기','<p>현재 편집한 약관을 새 문안으로 바꾸시겠습니까?</p>','바꾸기',apply);
+  else apply();
+}
 function move(from,to) {
   const list=tab==='design'?project.steps:project.modules;
+  if(tab==='design' && list[from]?.kind==='license') return;
   if(fixedTail()) {
     if(from>=list.length-2) return;
     to=Math.min(to,list.length-3);
   }
   if(to<0||to>=list.length||from===to) return;
   list.splice(to,0,list.splice(from,1)[0]);
-  if(tab==='design') page=to;
+  if(tab==='design') {
+    page=to;
+    placeLicense();
+  }
   else item=to;
   remember();
   render();
   $('.nav-item.selected')?.scrollIntoView({block:'nearest'});
 }
 function addStep(kind) {
+  if(kind==='license' && (isMsi()||project.steps.some(s=>s.kind==='license'))) return;
   const index=project.steps.findIndex(s=>s.kind==='install');
   page=kind==='finish'?project.steps.length:
     kind==='install'?Math.max(0,project.steps.length-1):
     Math.min(page+1, index<0 ? project.steps.length : index);
-  project.steps.splice(page,0,{kind,title:t(kind),body:'',next:''});
+  const body=kind==='license'?host.eula_templates[language()]:'';
+  project.steps.splice(page,0,{kind,title:t(kind),body,next:''});
+  placeLicense();
 }
 function addModule() {
   let n=1;
@@ -1306,7 +1418,18 @@ function studioAction(key,arg,idx) {
       return updateProjectNav();
     case 'choose':if(design) page=+arg; else item=+arg;break;
     case 'menu':break;
+    case 'enable-eula':addStep('license');break;
     case 'add-step':addStep(arg);break;
+    case 'standard-eula':return replaceLicense(host.eula_templates[language()],true);
+    case 'import-eula':return send('import-eula');
+    case 'edit-eula': {
+      const dialog=ask('사용권 계약 편집','<textarea class="license-draft" aria-label="약관 본문" spellcheck="false"></textarea>',
+        '적용',()=>replaceLicense(editor.value));
+      const editor=dialog.querySelector('textarea');
+      editor.value=list[page].body;
+      editor.focus();
+      return;
+    }
     case 'add-module':addModule();break;
     case 'layout': {
       const style=project.theme;
@@ -1327,7 +1450,10 @@ function studioAction(key,arg,idx) {
     case 'up':case 'down':return move(current,current+(key==='up'?-1:1));
     case 'remove':
       list.splice(current,1);
-      if(design) page=Math.max(0,Math.min(current,list.length-1));
+      if(design) {
+        page=Math.max(0,Math.min(current,list.length-1));
+        placeLicense();
+      }
       else item=Math.max(0,Math.min(current,list.length-1));
       break;
     case 'smaller':case 'larger':case 'fit':
@@ -1363,7 +1489,11 @@ function studioAction(key,arg,idx) {
   remember();
   resetWizard();
   render();
-  if(key.startsWith('add-')) $('.nav-item.selected')?.scrollIntoView({block:'nearest'});
+  if(key.startsWith('add-')||key==='enable-eula') $('.nav-item.selected')?.scrollIntoView({block:'nearest'});
+  if(design && list[page]?.kind==='license' && ['enable-eula','add-step','choose'].includes(key)){
+    $('.step-settings').open=true;
+    $('.inspector').scrollTop=0;
+  }
   if(key==='insert') {
     const first=$(`[data-bind^="${arg}.${project[arg].length-1}."]`);
     first?.closest('.record,.system-record').scrollIntoView({block:'nearest'});
@@ -1611,6 +1741,9 @@ window.receive = data => {
       updatePreview();
       const row=$('[data-asset=icon]');
       if(row) row.outerHTML=iconSettings();
+    } else if(data.action==='import-eula' && host.mode==='studio') {
+      if(!data.ok) return notice(data.message);
+      if(data.data) replaceLicense(data.data,true);
     } else if(data.action==='pick-asset' && host.mode==='studio') {
       if(!data.ok) return data.message && notice(data.message);
       if(!data.data) return;

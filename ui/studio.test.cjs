@@ -8,6 +8,8 @@ const script = fs.readFileSync('templates/hooks.js','utf8');
 const read = file => fs.readFileSync('ui/'+file,'utf8');
 const art = fs.readFileSync('ui/assets/ferris.webp').toString('base64');
 const themes = fs.readFileSync('templates/themes.json','utf8');
+const eula_templates=Object.fromEntries(['ko','en'].map(lang=>[lang,
+  fs.readFileSync('templates/eula.'+lang+'.txt','utf8').replace(/\r\n?/g,'\n').trimEnd()]));
 const studioIcon='data:image/png;base64,'+fs.readFileSync('artwork/studio.png').toString('base64');
 const html = read('index.html').replace('<!--STYLE-->',()=>read('studio.css'))
   .replace('/*SCRIPT*/',()=>read('studio.js').replace('/*FERRIS_WEBP*/',art).replace('/*THEME_PRESETS*/[]',themes)
@@ -56,7 +58,7 @@ async function run(browser) {
   });
   await page.setContent(html);
   const receive = data=>page.evaluate(data=>window.receive(data),data);
-  const init = (mode,extra={})=>receive({type:'init',mode,project,script,icon_preview:studioIcon,
+  const init = (mode,extra={})=>receive({type:'init',mode,project,script,icon_preview:studioIcon,eula_templates,
     root:'C:\\Projects\\My App',directory:'C:\\Programs\\My App',...extra});
   const last=()=>page.evaluate(()=>messages.at(-1));
   const btn=action=>page.locator(`[data-action="${action}"]`);
@@ -886,6 +888,130 @@ async function run(browser) {
   assert.equal((await last()).acceptLicense,true);
   assert.equal((await last()).allowBuild,true);
   assert.equal((await last()).accept_rollback,true);
+  // Add from a later page. The agreement follows Welcome and keeps a single
+  // editable copy in the project, independent of the original input file.
+  await page.setViewportSize({width:1376,height:860});
+  await init('studio');
+  await click('choose:4');
+  await click('enable-eula');
+  const body=bind('steps.1.body');
+  assert.equal(await body.inputValue(),eula_templates.ko);
+  assert.equal(await btn('choose:1').getAttribute('draggable'),'false');
+  assert(await btn('up').isDisabled() && await btn('down').isDisabled());
+  assert.equal(await btn('enable-eula').count(),0);
+  await page.mouse.move(0,0);
+  await screenshot('eula-studio');
+  await click('edit-eula');
+  const draftText=page.locator('.license-draft');
+  const closeDialog=async(ok=true)=>{
+    await (ok?accept:page.locator('#prompt button[value=cancel]')).click();
+    await page.locator('#prompt').waitFor({state:'detached'});
+  };
+  assert.equal(await draftText.inputValue(),eula_templates.ko);
+  await draftText.fill('수정한 약관입니다.');
+  await closeDialog();
+  assert.equal(await body.inputValue(),'수정한 약관입니다.');
+  await click('import-eula');
+  assert.equal((await last()).action,'import-eula');
+  const imported='자체 약관 <img src=x> & {publisher}\n파일에서 불러온 본문';
+  const replyEula=data=>receive({type:'result',action:'import-eula',ok:true,data});
+  await replyEula(null);
+  assert.equal(await body.inputValue(),'수정한 약관입니다.');
+  await replyEula(imported);
+  await closeDialog();
+  assert.equal(await body.inputValue(),imported);
+  assert.equal(await page.locator('.license-text img').count(),0);
+  assert((await page.locator('.license-text').innerText()).includes(project.app.publisher));
+  await click('standard-eula');
+  await closeDialog(false);
+  assert.equal(await body.inputValue(),imported);
+  await click('standard-eula');
+  await closeDialog();
+  assert.equal(await body.inputValue(),eula_templates.ko);
+  await click('undo');
+  assert.equal(await body.inputValue(),imported);
+  await click('redo');
+  await click('choose:0');
+  await click('menu');
+  assert.equal(await btn('add-step:license').count(),0);
+  await click('add-step:custom');
+  await click('save');
+  const withTerms=(await last()).project;
+  assert.deepEqual(withTerms.steps.slice(0,3).map(s=>s.kind),['welcome','license','custom']);
+  assert.equal(withTerms.steps[1].body,eula_templates.ko);
+  await receive({type:'result',action:'save',ok:true});
+  await click('choose:1');
+  await click('remove');
+  assert.equal(await btn('enable-eula').count(),1);
+  await init('studio',{project:{...project,wizard_language:'en'}});
+  await click('enable-eula');
+  assert.equal(await body.inputValue(),eula_templates.en);
+  await click('preview');
+  await click('next');
+  const agreement=btn('agree-license'), terms=page.locator('.license-text');
+  assert(await agreement.isDisabled());
+  assert(await btn('next').isDisabled());
+  await terms.focus();
+  await page.keyboard.press('End');
+  await page.waitForSelector('[data-action=agree-license]:enabled');
+  assert(!await agreement.isChecked() && await btn('next').isDisabled());
+  await page.keyboard.press('Escape');
+
+  // With a long agreement the scroll box must be reachable at minimum size.
+  // Neither scrolling alone nor checking and then unchecking is consent.
+  const termsSetup=structuredClone(project);
+  Object.assign(termsSetup.app,{name:'RSI EULA Demo',publisher:'Example Studio'});
+  Object.assign(termsSetup.theme,{chromeless:true,backdrop:'ferris'});
+  termsSetup.steps.splice(1,0,withTerms.steps[1]);
+  for(const layout of ['top','minimal','sidebar','poster']){
+    termsSetup.theme.layout=layout;
+    await page.setViewportSize({width:680,height:470});
+    await init('wizard',{project:termsSetup,detection:fresh});
+    await click('next');
+    assert(await terms.evaluate(e=>e.scrollHeight>e.clientHeight && e.clientHeight>70));
+    assert(await page.locator('.license-page').evaluate(e=>e.scrollHeight<=e.clientHeight+1),layout);
+    assert(await agreement.isDisabled() && await btn('next').isDisabled());
+    await terms.evaluate(e=>e.scrollTop=15);
+    assert(await agreement.isDisabled());
+    if(layout==='poster'){
+      await page.setViewportSize({width:820,height:540});
+      await page.mouse.move(10,10);
+      await terms.evaluate(e=>e.scrollTop=0);
+      await screenshot('eula');
+    }
+    await terms.evaluate(e=>e.scrollTop=e.scrollHeight);
+    await page.waitForSelector('[data-action=agree-license]:enabled');
+    assert(await btn('next').isDisabled());
+    await agreement.check();
+    assert(await btn('next').isEnabled());
+    assert(await terms.evaluate(e=>e.scrollTop>0));
+    if(layout==='poster') await screenshot('eula-accepted');
+    await agreement.uncheck();
+    assert(await btn('next').isDisabled());
+    await agreement.check();
+    await click('next');
+    await click('previous');
+    assert(await agreement.isChecked());
+  }
+  // Empty rendered text never counts as consent, even after variable expansion.
+  const shortTerms=structuredClone(project);
+  shortTerms.app.description='';
+  shortTerms.steps.splice(1,0,{kind:'license',title:'약관',body:'{description}',next:''});
+  await init('wizard',{project:shortTerms,detection:fresh});
+  await click('next');
+  assert(await agreement.isDisabled() && await btn('next').isDisabled());
+  shortTerms.steps[1].body='설치 폴더 {directory}';
+  await init('wizard',{project:shortTerms,detection:fresh});
+  await click('next');
+  assert(await agreement.isEnabled() && !await agreement.isChecked());
+  await agreement.check();
+  await advance(2);
+  await page.locator('#location').fill('D:\\Notes');
+  await page.waitForFunction(()=>messages.at(-1).action==='detect');
+  await detected('D:\\Notes');
+  await click('next');
+  assert((await terms.innerText()).includes('D:\\Notes'));
+  assert(!await agreement.isChecked() && await btn('next').isDisabled());
   assert.deepEqual(errors,[]);
 }
 

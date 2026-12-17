@@ -7,18 +7,43 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub(super) fn requires_license(p: &Project, previous: Option<&Receipt>, auto: bool) -> bool {
+pub(super) fn requires_license(
+    p: &Project,
+    previous: Option<&Receipt>,
+    op: Operation,
+    auto: bool,
+) -> bool {
+    // Repair uses the existing receipt, never adopting terms from a rebuilt
+    // installer. Uninstall removes that receipt without installing anything.
+    if matches!(op, Operation::Repair | Operation::Uninstall) {
+        return false;
+    }
     let Some(license) = p.steps.iter().find(|s| s.kind == "license") else {
         return false;
     };
-    // A new or changed agreement still requires explicit consent.
-    !auto
-        || !previous.is_some_and(|r| {
-            r.project
-                .steps
-                .iter()
-                .any(|s| s.kind == "license" && s.title == license.title && s.body == license.body)
-        })
+    let Some(old) = previous.map(|r| &r.project) else {
+        return true;
+    };
+    if !auto || op != Operation::Update {
+        return true;
+    }
+    if !old
+        .steps
+        .iter()
+        .any(|s| s.kind == "license" && s.title == license.title && s.body == license.body)
+    {
+        return true;
+    }
+
+    // Match the single-pass substitutions in the wizard's insertVariables.
+    // A token-free version bump must not prompt, but changed displayed terms
+    // do. Receipts don't record the path shown when the license was accepted.
+    let uses = |token: &str| license.title.contains(token) || license.body.contains(token);
+    uses("{directory}")
+        || (p.app.name != old.app.name && uses("{name}"))
+        || (p.app.publisher != old.app.publisher && uses("{publisher}"))
+        || (p.app.version != old.app.version && uses("{version}"))
+        || (p.app.description != old.app.description && uses("{description}"))
 }
 
 pub(super) fn confirm(p: &Project, silent: bool, lang: &str) -> Result<()> {
@@ -320,26 +345,79 @@ mod tests {
         assert!(p.validate().is_err());
     }
 
-    #[test]
-    fn consent_is_carried_only_for_unchanged_license_and_automatic_update() {
+    fn licensed_project(title: &str, body: &str) -> Project {
         let mut p = template();
         p.steps.insert(
             1,
             model::Step {
                 kind: "license".into(),
-                title: "Terms".into(),
-                body: "First agreement".into(),
+                title: title.into(),
+                body: body.into(),
                 next: String::new(),
             },
         );
-        let previous: Receipt = serde_json::from_value(json!({
+        p
+    }
+
+    fn receipt(p: &Project) -> Receipt {
+        serde_json::from_value(json!({
             "project":p,"modules":[],"files":{},"certificate":"test","package":"test"
         }))
-        .unwrap();
-        assert!(requires_license(&p, None, true));
-        assert!(requires_license(&p, Some(&previous), false));
-        assert!(!requires_license(&p, Some(&previous), true));
+        .unwrap()
+    }
+
+    #[test]
+    fn consent_is_carried_only_for_unchanged_license_and_automatic_update() {
+        use Operation::*;
+        let mut p = licensed_project("Terms", "First agreement");
+        let previous = receipt(&p);
+        p.app.version = "2.0.0".into();
+        assert!(!requires_license(&template(), None, Install, false));
+        assert!(requires_license(&p, None, Install, false));
+        assert!(requires_license(&p, None, Update, true));
+        assert!(requires_license(
+            &p,
+            Some(&receipt(&template())),
+            Update,
+            true
+        ));
+        for mode in [Update, Reinstall, Rollback] {
+            assert!(requires_license(&p, Some(&previous), mode, false));
+        }
+        assert!(!requires_license(&p, Some(&previous), Update, true));
         p.steps[1].body.push_str(" and new terms");
-        assert!(requires_license(&p, Some(&previous), true));
+        assert!(requires_license(&p, Some(&previous), Update, true));
+        assert!(!requires_license(&p, Some(&previous), Repair, false));
+        assert!(!requires_license(&p, Some(&previous), Uninstall, false));
+    }
+
+    #[test]
+    fn auto_updates_compare_the_values_displayed_in_terms() {
+        for token in [
+            "{name}",
+            "{publisher}",
+            "{version}",
+            "{description}",
+            "{directory}",
+        ] {
+            let mut p = licensed_project("Terms", "First agreement");
+            if token == "{name}" {
+                p.steps[1].title.push_str(token);
+            } else {
+                p.steps[1].body.push_str(token);
+            }
+            let previous = receipt(&p);
+            let consent =
+                |p: &Project| requires_license(p, Some(&previous), Operation::Update, true);
+            assert_eq!(consent(&p), token == "{directory}", "{token}");
+            match token {
+                "{name}" => p.app.name.push('2'),
+                "{publisher}" => p.app.publisher.push('2'),
+                "{version}" => p.app.version = "2.0.0".into(),
+                "{description}" => p.app.description.push('2'),
+                _ => {}
+            }
+            assert!(consent(&p), "{token}");
+        }
     }
 }

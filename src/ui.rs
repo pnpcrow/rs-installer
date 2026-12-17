@@ -37,7 +37,7 @@ mod desktop {
     use crate::{
         assets,
         engine::{self, Operation},
-        icons, model, package,
+        eula, icons, model, package,
         project::{self, SourceProject},
     };
     use anyhow::{Context, bail, ensure};
@@ -261,6 +261,7 @@ mod desktop {
         let previews = studio_previews(root, &src.project);
         Ok(
             json!({"type":"init","mode":"studio","root":root,"directory":src.project.directory().unwrap_or_default(),
+            "eula_templates":{"ko":eula::template("ko"),"en":eula::template("en")},
             "icon_preview":previews["icon_preview"], "background_preview":previews["background_preview"],
             "studio_theme":studio_theme(&model::data_home()?),"project":src.project,"script":src.script}),
         )
@@ -294,6 +295,9 @@ mod desktop {
         let picker = FileDialog::new().set_directory(&*root);
         let path = match action {
             "open" if studio => picker.add_filter("installer.json", &["json"]).pick_file(),
+            "import-eula" if studio => picker
+                .add_filter("사용권 계약 (UTF-8 텍스트)", &["txt", "md"])
+                .pick_file(),
             "pick-asset" if studio => match msg["kind"].as_str() {
                 Some("icon") => picker.add_filter("앱 아이콘", &["ico", "png"]).pick_file(),
                 Some("background") => picker
@@ -310,6 +314,7 @@ mod desktop {
             return Ok(response(action, Ok(Value::Null)));
         };
         match action {
+            "import-eula" => Ok(response(action, Ok(json!(eula::read_text(&path)?)))),
             "new" | "open" => {
                 let folder = if action == "new" {
                     project::init(&path, "my-app", "My App", "ko")?;
@@ -348,7 +353,8 @@ mod desktop {
     }
 
     fn author(root: &Path, action: &str, msg: Value) -> Result<Value> {
-        let src: SourceProject = serde_json::from_value(msg)?;
+        let mut src: SourceProject = serde_json::from_value(msg)?;
+        eula::normalize(&mut src.project);
         match action {
             "save" => src.save(root)?,
             "validate" => src.validate(Some(root))?,
@@ -630,7 +636,7 @@ mod desktop {
                             value["revision"] = msg["revision"].clone();
                             reply(&value);
                         }
-                        "open" | "new" | "pick" | "pick-asset" | "browse" => {
+                        "open" | "new" | "pick" | "pick-asset" | "import-eula" | "browse" => {
                             match dialog(&action, &msg, &mut root, studio) {
                                 Ok(data) => reply(&data),
                                 Err(e) => reply(&response(&action, Err(e))),

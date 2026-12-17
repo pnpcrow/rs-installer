@@ -88,7 +88,8 @@ pub struct Project {
     #[serde(default)]
     pub icon: String,
     pub theme: Theme,
-    /// Finish with install, finish. Only custom steps may repeat.
+    /// Finish with install, finish. Only custom steps may repeat. The optional
+    /// license step follows welcome, or comes first when welcome is absent.
     #[schemars(length(min = 3))]
     pub steps: Vec<Step>,
     /// Required modules and transitive dependencies are always included.
@@ -231,6 +232,7 @@ pub struct Step {
     ))]
     pub kind: String,
     pub title: String,
+    /// For a license step, the complete, nonempty plain-text agreement.
     #[serde(default)]
     pub body: String,
     #[serde(default)]

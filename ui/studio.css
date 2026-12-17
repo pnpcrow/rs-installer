@@ -105,6 +105,8 @@ pre,code {font-family:var(--mono); white-space:pre-wrap; word-break:break-word; 
   border-radius:9px;box-shadow:0 12px 28px #0006;padding:5px;width:175px;max-height:80%;overflow:auto}
 .menu button {justify-content:start;width:100%}
 .nav-list {flex:1;overflow:auto;padding:4px 10px}
+.navigator .add-eula {margin:8px 13px 12px;border:1px dashed var(--outline);font-size:12px;height:36px;flex:none}
+.navigator .add-eula:hover {border-color:var(--studio-highlight);color:var(--studio-highlight)}
 .nav-item {width:100%;padding:0 8px;height:61px;gap:11px;justify-content:start;text-align:left;
   position:relative;border-radius:8px;margin:0 0 6px}
 .nav-item .thumb {display:grid;place-items:center;width:32px;height:32px;flex:none;color:var(--label);
@@ -130,6 +132,13 @@ pre,code {font-family:var(--mono); white-space:pre-wrap; word-break:break-word; 
 .step-settings>summary:hover {background:var(--control)}
 .step-settings:not([open])>summary>.i:last-child {transform:rotate(-90deg)}
 .step-settings textarea {height:80px;min-height:50px}
+.license-editor {display:grid;gap:8px;color:var(--label);font-size:12px}
+.license-editor .row button {height:27px;padding:0 4px;color:var(--studio-highlight);font-size:11.5px}
+.license-editor .cols button {height:32px;padding:0 6px;gap:6px;font-size:12px}
+.license-editor textarea {height:174px;line-height:1.65;min-height:100px;user-select:text}
+.license-editor small {font-size:11.5px;line-height:1.6;color:var(--secondary)}
+dialog:has(.license-draft) {width:min(740px,90vw)}
+dialog .license-draft {width:100%;height:54vh;padding:15px 18px;line-height:1.8;font-size:14px;resize:none}
 .group {padding:0 17px 19px;display:flex;flex-direction:column;gap:12px}
 .group:not(:last-child) {border-bottom:1px solid var(--line)}
 .field {display:flex;flex-direction:column;gap:6px;color:var(--label);font-size:12px;min-width:0}
@@ -408,7 +417,22 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .wizard details {font-size:13px}
 .wizard details summary {font-weight:600}
 .wizard dl,.license-text,.permission,.publisher {background:var(--soft);border-radius:var(--radius);padding:17px 19px}
-.license-text {max-height:180px;overflow:auto;white-space:pre-wrap;user-select:text}
+.wizard section.license-page>div {
+  display:grid;grid-template-rows:auto minmax(84px,1fr) auto auto;
+  gap:10px;width:100%;height:100%;min-height:0;margin:0
+}
+.wizard section.license-page h1 {font-size:22px;line-height:1.3}
+.wizard .license-text {
+  white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;word-break:keep-all;user-select:text;
+  padding:13px 16px;border:1px solid var(--line);font-size:13px;line-height:1.75;
+  color:var(--foreground);background:var(--background);scrollbar-color:var(--muted) transparent
+}
+.license-text:focus-visible {outline:2px solid var(--accent);outline-offset:-2px}
+.license-status {display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
+.license-status .i {color:var(--accent)}
+.license-page .checkbox {font-size:13px;font-weight:600;align-items:center;gap:8px}
+.license-page .checkbox input {flex:none;margin:2px 0}
+.license-page .checkbox:has(:disabled) {opacity:1;color:var(--muted);cursor:default;font-weight:400}
 .publisher {margin-top:8px;display:flex;gap:14px}
 .publisher .i,.wizard .success {color:var(--accent)}
 .publisher div {display:flex;flex-direction:column;gap:1px}

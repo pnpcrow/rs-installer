@@ -134,8 +134,9 @@ pub fn read_text(path: &Path) -> Result<String> {
 impl SourceProject {
     pub fn load(root: &Path) -> Result<Self> {
         let path = under(root, MANIFEST)?;
-        let project: Project =
+        let mut project: Project =
             serde_json::from_str(&read_text(&path).with_context(|| path.display().to_string())?)?;
+        crate::eula::normalize(&mut project);
         let script = read_text(&script_path(root, &project)?)?;
         Ok(Self { project, script })
     }
@@ -162,6 +163,7 @@ impl SourceProject {
             crate::hooks::validate(&self.script)?;
         }
         if let Some(root) = root {
+            crate::eula::validate_source(&self.project)?;
             crate::assets::validate(root, &self.project)?;
             for m in &self.project.modules {
                 if let Source::Local { path } = &m.source {

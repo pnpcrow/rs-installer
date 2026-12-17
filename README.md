@@ -10,6 +10,8 @@ Windows x64용 설치 파일을 만드는 Rust 도구입니다. `rsi.exe` 하나
 
 ![창 제목 표시줄을 숨긴 Studio 설치 EXE의 포스터 화면](docs/studio-setup.png)
 
+**디자인 → 사용권 계약 추가**를 누르면 시작 화면 다음에 [최종 사용자 사용권 계약(EULA)](docs/eula.md)이 들어갑니다. 한국어·영어 기본 문안을 수정하거나 자체 약관을 불러올 수 있습니다. 긴 약관은 끝까지 스크롤해야 동의할 수 있고, 동의하기 전에는 다음 단계로 진행할 수 없습니다.
+
 ## 첫 프로젝트 만들기
 
 빌드 환경은 Windows 10/11 x64, Rust stable MSVC, Visual Studio C++ Build Tools와 Windows SDK입니다. 그래픽 화면은 Microsoft Edge WebView2 Runtime을 사용합니다. 로컬 서명에는 Windows PowerShell 5.1과 .NET Framework 4.8이 필요합니다.

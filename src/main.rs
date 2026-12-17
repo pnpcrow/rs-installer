@@ -2,6 +2,7 @@ mod app_process;
 mod assets;
 mod driver;
 mod engine;
+mod eula;
 mod hooks;
 mod icons;
 mod integration;
@@ -75,6 +76,19 @@ enum Action {
     Schema,
     /// List built-in installer theme presets as a JSON array
     Themes,
+    /// Read or edit the optional EXE license agreement. Returns the step or null.
+    Eula {
+        root: PathBuf,
+        /// Use the editable template in the project's wizard language
+        #[arg(long, group = "source")]
+        standard: bool,
+        /// Import UTF-8 plain text (up to 256 KiB)
+        #[arg(long, group = "source", value_name = "PATH")]
+        file: Option<PathBuf>,
+        /// Remove the license step
+        #[arg(long, group = "source")]
+        remove: bool,
+    },
     /// Read the project, optionally selecting a JSON Pointer
     Get {
         root: PathBuf,
@@ -171,7 +185,8 @@ fn edit(root: &Path, patch: impl FnOnce(&mut Value) -> Result<()>) -> Result<Val
     let src = SourceProject::load(root)?;
     let mut value = serde_json::to_value(src.project)?;
     patch(&mut value)?;
-    let p: Project = serde_json::from_value(value)?;
+    let mut p: Project = serde_json::from_value(value)?;
+    eula::normalize(&mut p);
     let script = project::read_text(&model::under(root, &p.script)?)?;
     let updated = SourceProject { project: p, script };
     updated.validate(Some(root))?;
@@ -278,6 +293,12 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
         }
         Schema => Ok(serde_json::to_value(schemars::schema_for!(Project))?),
         Themes => Ok(serde_json::to_value(project::themes()?)?),
+        Eula {
+            root,
+            standard,
+            file,
+            remove,
+        } => eula::command(&root, standard, file.as_deref(), remove),
         Audit { dir } => engine::audit(&dir),
         Get { root, pointer } => {
             let p = SourceProject::load(&root)?.project;

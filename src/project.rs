@@ -132,6 +132,21 @@ pub fn read_text(path: &Path) -> Result<String> {
     Ok(s.trim_start_matches('\u{feff}').into())
 }
 impl SourceProject {
+    /// Plain MSI projects keep native component servicing, including upgrades
+    /// from older Studio versions. User scripts and generated files instead
+    /// require the common receipt and transaction engine in both formats.
+    pub fn managed(&self) -> bool {
+        let p = &self.project;
+        p.scope == Scope::User
+            && (p.package_format == PackageFormat::Exe
+                || (!p.msi_ignore_script && !self.script.trim().is_empty())
+                || p.modules
+                    .iter()
+                    .any(|m| !matches!(m.source, Source::Local { .. }))
+                || p.autoupdate != Default::default()
+                || !p.requirements.tools.is_empty()
+                || p.requirements.min_free_mb > 0)
+    }
     pub fn load(root: &Path) -> Result<Self> {
         let path = under(root, MANIFEST)?;
         let mut project: Project =
@@ -149,7 +164,7 @@ impl SourceProject {
     }
     pub fn validate(&self, root: Option<&Path>) -> Result<()> {
         self.project.validate()?;
-        if self.project.package_format == PackageFormat::Msi {
+        if self.project.scope == Scope::Machine {
             let script = self.script.replace("\r\n", "\n");
             ensure!(
                 self.project.msi_ignore_script
@@ -157,9 +172,11 @@ impl SourceProject {
                     || [SCRIPT, include_str!("../templates/hooks.en.js")]
                         .iter()
                         .any(|s| s.replace("\r\n", "\n").trim() == script.trim()),
-                "MSI does not run JS. Set msi_ignore_script=true to explicitly omit custom hooks."
+                "Machine installations use native service components. Set msi_ignore_script=true to explicitly omit custom hooks."
             );
-        } else {
+        } else if self.project.package_format != PackageFormat::Msi
+            || !self.project.msi_ignore_script
+        {
             crate::hooks::validate(&self.script)?;
         }
         if let Some(root) = root {
@@ -185,7 +202,7 @@ impl SourceProject {
                     ensure!(found, "empty local module: {}", m.id);
                 }
             }
-            if self.project.package_format == PackageFormat::Msi {
+            if !self.managed() {
                 crate::driver::check(root, &self.project.drivers)?;
                 crate::native_msi::check_inputs(root, &self.project)?;
             }

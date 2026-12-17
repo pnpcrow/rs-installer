@@ -27,5 +27,5 @@ foreach ($file in $files) {
     Copy-Item -LiteralPath (Join-Path $root $file) -Destination (Join-Path $guides $file) -Force
 }
 Copy-Item -LiteralPath $rsi -Destination (Join-Path $payload 'rsi.exe') -Force
-& $rsi build $PSScriptRoot
+& $rsi build $PSScriptRoot --both
 if ($LASTEXITCODE -ne 0) { throw 'Studio MSI build failed' }

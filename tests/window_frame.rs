@@ -17,6 +17,7 @@ use windows_sys::{
     Win32::{
         Foundation::{CloseHandle, HWND, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT},
         System::{
+            ApplicationInstallationAndServicing::{INSTALLSTATE_UNKNOWN, MsiQueryProductStateW},
             StationsAndDesktops::{
                 CloseDesktop, CreateDesktopW, DESKTOP_CREATEWINDOW, DESKTOP_READOBJECTS,
                 DESKTOP_WRITEOBJECTS, GetThreadDesktop, HDESK, SetThreadDesktop,
@@ -130,7 +131,7 @@ struct Wizard(PROCESS_INFORMATION);
 
 impl Wizard {
     fn launch(
-        exe: &Path,
+        installer: &Path,
         root: &Path,
         desktop: &mut Desktop,
         start_maximized: bool,
@@ -169,7 +170,38 @@ impl Wizard {
             ..Default::default()
         };
         let mut process = PROCESS_INFORMATION::default();
-        let mut command = wide(format!("\"{}\"", exe.display()));
+        let (exe, mut command) = if installer.extension() == Some(OsStr::new("msi")) {
+            // Windows Installer can start a type 2 action on the interactive
+            // desktop even if msiexec itself runs on a private desktop. Replay
+            // the authored action here with the exact bytes and arguments.
+            let mut db = msi::open(installer)?;
+            let action = db
+                .select_rows(msi::Select::table("CustomAction"))?
+                .find(|row| row["Action"].as_str() == Some("RsiWizard"))
+                .context("missing MSI wizard")?;
+            assert_eq!(action["Type"].as_int(), Some(2));
+            assert_eq!(action["Source"].as_str(), Some("RsiWizard"));
+            assert_eq!(
+                action["Target"].as_str(),
+                Some(r#"msi-ui "[OriginalDatabase]""#)
+            );
+            let exe = root.join("RsiWizard.tmp");
+            io::copy(
+                &mut db.read_stream("Binary.RsiWizard")?,
+                &mut std::fs::File::create_new(&exe)?,
+            )?;
+            let cmd = wide(format!(
+                r#""{}" msi-ui "{}""#,
+                exe.display(),
+                installer.display()
+            ));
+            (exe, cmd)
+        } else {
+            (
+                installer.to_owned(),
+                wide(format!("\"{}\"", installer.display())),
+            )
+        };
         // SAFETY: explicitly named private desktop, mutable command line, and
         // double-NUL environment remain valid until CreateProcessW returns.
         let ok = unsafe {
@@ -353,6 +385,107 @@ struct Frame {
     height: i32,
     horizontal: i32,
     vertical: i32,
+}
+
+#[test]
+#[ignore = "opens the embedded MSI wizard on a private desktop and cancels before installation"]
+fn signed_msi_embedded_wizard_cancel() -> Result<()> {
+    let temp = tempfile::Builder::new().prefix("RSI MSI ").tempdir()?;
+    let root = temp.path();
+    let name = format!("RSIMsi{}", uuid::Uuid::new_v4().simple());
+    author(
+        root,
+        "init",
+        &[
+            "--id",
+            &name,
+            "--name",
+            &name,
+            "--language",
+            "en",
+            "--package-format",
+            "msi",
+            "--scope",
+            "user",
+        ],
+        "",
+    )?;
+    author(root, "eula", &["--standard"], "")?;
+    author(
+        root,
+        "apply",
+        &[],
+        r#"{"theme":{"chromeless":true,"resizable":false}}"#,
+    )?;
+    let pair = author(root, "build", &["--both"], "")?;
+    let report = &pair["msi"];
+    let package = Path::new(report["output"].as_str().context("missing MSI path")?);
+    ensure!(package.extension() == Some(OsStr::new("msi")));
+    let code = wide(report["product_code"].as_str().context("no product code")?);
+    // SAFETY: code is a NUL-terminated GUID for the unique per-test product.
+    let state = || unsafe { MsiQueryProductStateW(code.as_ptr()) };
+    ensure!(state() == INSTALLSTATE_UNKNOWN);
+    let mut desktop = Desktop::new()?;
+    let exe = Path::new(pair["exe"]["output"].as_str().context("missing EXE path")?);
+    let frame = compare_pair(exe, package, root, &mut desktop, &format!("{name} Setup"))?;
+    assert_eq!(frame.style & (WS_THICKFRAME | WS_MAXIMIZEBOX), 0);
+    assert_eq!(state(), INSTALLSTATE_UNKNOWN);
+    drop(desktop);
+    // WebView2 may hold its private profile briefly after the host exits.
+    // Let it finish so deleting this test's temp directory also removes
+    // the extracted wizard and signed MSI.
+    let profile = root.join("RSInstaller");
+    for _ in 0..50 {
+        if !profile.try_exists()? || std::fs::remove_dir_all(&profile).is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    temp.close()?;
+    Ok(())
+}
+
+fn compare_pair(
+    exe: &Path,
+    msi: &Path,
+    root: &Path,
+    desktop: &mut Desktop,
+    title: &str,
+) -> Result<Frame> {
+    let mut observe = |package: &Path| -> Result<Frame> {
+        let wizard = Wizard::launch(package, root, desktop, false)?;
+        let (hwnd, frame) = wizard.observe(title)?;
+        wizard.close(hwnd)?;
+        Ok(frame)
+    };
+    let exe_frame = observe(exe)?;
+    let msi_frame = observe(msi)?;
+    assert_eq!(exe_frame, msi_frame);
+    Ok(exe_frame)
+}
+
+// Release smoke check, opt in by pointing RSI_STUDIO_DIST at the directory
+// just built by examples/studio/build.ps1. Never click through installation.
+#[test]
+#[ignore = "optional smoke test for a locally built Studio release pair"]
+fn studio_release_frames() -> Result<()> {
+    let Some(folder) = env::var_os("RSI_STUDIO_DIST") else {
+        return Ok(());
+    };
+    let folder = std::path::absolute(folder)?;
+    let stem = format!("dev.pnpcrow.rs-installer-{}", env!("CARGO_PKG_VERSION"));
+    let exe = folder.join(format!("{stem}-setup.exe"));
+    let msi = folder.join(format!("{stem}-user.msi"));
+    let root = tempfile::tempdir()?;
+    let frame = compare_pair(
+        &exe,
+        &msi,
+        root.path(),
+        &mut Desktop::new()?,
+        "RS Installer Studio 설치",
+    )?;
+    eprintln!("EXE and MSI release wizard: {frame:?}");
+    Ok(())
 }
 
 #[test]

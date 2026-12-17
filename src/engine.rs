@@ -24,6 +24,7 @@ use std::{
 };
 
 pub type Report<'a> = dyn FnMut(u8, &str) -> Result<()> + 'a;
+type Register<'a> = dyn FnMut(Operation, &Options) -> Result<Value> + 'a;
 
 #[derive(Default, Clone, clap::Args)]
 pub struct Options {
@@ -39,6 +40,8 @@ pub struct Options {
     /// Select optional module IDs in addition to required modules
     #[arg(long, value_delimiter = ',')]
     pub modules: Option<Vec<String>>,
+    /// Keep downloaded archives in this directory for reuse. Online installs
+    /// without --cache use disposable storage.
     #[arg(long)]
     pub cache: Option<PathBuf>,
     #[arg(long)]
@@ -50,7 +53,7 @@ pub struct Options {
     pub allow_build: bool,
     #[arg(long)]
     pub silent: bool,
-    /// Update a previous EXE installation unattended, then restart the app (install/plan only)
+    /// Update a previous installation unattended, then restart the app (install/plan only)
     #[arg(long)]
     pub autoupdate: bool,
     /// Choose a compatible operation. Default is detection by installed version.
@@ -71,6 +74,9 @@ fn parse_variable(value: &str) -> std::result::Result<(String, String), String> 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     project: Project,
+    /// The MSI product owns registration and removal of this installation.
+    #[serde(default)]
+    managed: bool,
     modules: Vec<String>,
     certificate: String,
     package: String,
@@ -87,6 +93,10 @@ struct Receipt {
     legacy_protection: Option<LegacyProtection>,
     #[serde(default)]
     variables: BTreeMap<String, String>,
+}
+
+pub fn is_managed(dir: &Path) -> Result<bool> {
+    Ok(read_receipt(dir)?.is_some_and(|r| r.managed))
 }
 
 /// Read-only verification against the installation receipt. Never run package code here.
@@ -195,7 +205,7 @@ fn save_receipt(path: &Path, r: &Receipt, legacy: bool) -> Result<()> {
     save_json(path, &out)
 }
 
-fn check_requirements(project: &Project, parent: &Path) -> Result<()> {
+pub(crate) fn check_requirements(project: &Project, parent: &Path) -> Result<()> {
     let req = &project.requirements;
     #[cfg(windows)]
     if req.min_free_mb > 0 {
@@ -230,8 +240,8 @@ fn check_requirements(project: &Project, parent: &Path) -> Result<()> {
 
 pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
     let dir = directory(p, opts.dir.as_deref())?;
-    let (detected, previous) = if p.package_format == model::PackageFormat::Msi {
-        crate::native_msi::check_options(opts)?;
+    let native = p.package_format == model::PackageFormat::Msi || p.scope == model::Scope::Machine;
+    let (detected, previous) = if native {
         (crate::native_msi::detect(p)?, None)
     } else {
         maintenance::inspect(p, &dir, cert)?
@@ -265,7 +275,7 @@ pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
         "requires_rollback_consent":action == Operation::Rollback, "settings":p.settings,
         "package_format":p.package_format,"scope":p.scope,"services":p.services,"drivers":p.drivers,
         "requires_admin":p.scope==model::Scope::Machine,
-        "runs_script":p.package_format==model::PackageFormat::Exe && (action!=Operation::Repair || detected.missing_files!=Some(0)),
+        "runs_script":!native && (action!=Operation::Repair || detected.missing_files!=Some(0)),
         "driver_application":"separate",
         "modules":modules,"requirements":p.requirements,"requires_build_consent":build,
         "autoupdate":auto,
@@ -279,7 +289,10 @@ pub fn prefetch(p: &Project, opts: &Options, report: &mut Report) -> Result<Valu
         "--autoupdate is for install and plan only"
     );
     ensure!(!opts.offline, "prefetch cannot be combined with --offline");
-    let cache = opts.cache.clone().unwrap_or(model::cache()?);
+    let cache = match &opts.cache {
+        Some(path) => path.clone(),
+        None => model::cache()?,
+    };
     let mut fetched = Vec::new();
     for m in p.resolve(opts.modules.as_deref())? {
         if !matches!(m.source, Source::Local { .. }) {
@@ -317,8 +330,15 @@ fn prepare(
     if matches!(&m.source, Source::Local { .. }) {
         return bundle.extract(m, stage, report);
     }
-    let tmp = tempfile::tempdir()?;
-    let cache = opts.cache.clone().unwrap_or(model::cache()?);
+    // Keep the verified download, source tree and build intermediates in
+    // one module-owned temp directory. Dropping it also covers cancellation
+    // and errors. Explicit caches and offline prefetch data are never ours.
+    let tmp = tempfile::Builder::new().prefix("rsi-module-").tempdir()?;
+    let cache = match &opts.cache {
+        Some(path) => path.clone(),
+        None if opts.offline => model::cache()?,
+        None => tmp.path().join("cache"),
+    };
     let src = remote::prepare(m, tmp.path(), &cache, opts.offline, report)?;
     let base = relative(&m.target, src.is_dir())?;
     let mut outputs = Vec::new();
@@ -378,8 +398,34 @@ fn install_maintenance(
     Ok(Some((changes, temp)))
 }
 
-pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report) -> Result<Value> {
+pub fn run(bundle: Bundle, op: Operation, opts: Options, report: &mut Report) -> Result<Value> {
+    run_inner(bundle, op, opts, report, None)
+}
+
+/// Stage the same user payload as a standalone setup. Hold the file and
+/// registry undo logs until Windows Installer accepts the product change.
+pub fn run_managed(
+    bundle: Bundle,
+    op: Operation,
+    opts: Options,
+    report: &mut Report,
+    commit: &mut Register,
+) -> Result<Value> {
+    run_inner(bundle, op, opts, report, Some(commit))
+}
+
+fn run_inner(
+    mut bundle: Bundle,
+    op: Operation,
+    opts: Options,
+    report: &mut Report,
+    register: Option<&mut Register>,
+) -> Result<Value> {
     let mut p = bundle.source.project.clone();
+    ensure!(
+        p.scope == model::Scope::User,
+        "machine installations require Windows Installer"
+    );
     let dir = directory(&p, opts.dir.as_deref())?;
     let parent = dir.parent().context("invalid install directory")?;
     let key = hex::encode(Sha256::digest(dir.to_string_lossy().to_lowercase()));
@@ -398,8 +444,18 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
     // Re-read under the destination lock. A wizard or a previous plan can be stale.
     let (detected, mut previous) = maintenance::inspect(&p, &dir, Some(&cert))?;
     let op = select_operation(op, &opts, &detected)?;
+    let managed = register.is_some();
+    if managed {
+        // Only Windows Installer should own an uninstall entry. Repair keeps
+        // the previous receipt and registration, including standalone EXEs.
+        p.register_uninstaller = false;
+    }
     let hash = digest(&bundle.exe)?;
     if let Some(old) = &previous {
+        ensure!(
+            !old.managed || managed || op == Operation::Repair,
+            "This installation is managed by Windows Installer. Use its MSI or paired EXE."
+        );
         if op == Operation::Uninstall {
             ensure!(hash == old.package, "현재 설치 버전의 패키지를 사용하세요.");
         }
@@ -536,6 +592,7 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
                 &stage.path().join(RECEIPT),
                 &Receipt {
                     project: p.clone(),
+                    managed,
                     modules: ids.clone(),
                     certificate: cert,
                     package: hash.clone(),
@@ -689,6 +746,17 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
         op,
     )?;
     report(99, tr("변경 사항 저장 중", "Saving changes"))?;
+    let registration = if let Some(commit) = register {
+        let resolved = Options {
+            dir: Some(dir.clone()),
+            modules: (!uninstall).then(|| ids.clone()),
+            mode: Some(op),
+            ..opts.clone()
+        };
+        Some(commit(op, &resolved)?)
+    } else {
+        None
+    };
     system.commit();
     changed.commit();
     if let Some((c, _temp)) = maintenance_changes {
@@ -722,10 +790,12 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
             "업데이트는 완료했지만 앱을 다시 실행하지 못했습니다. Update committed, restart failed",
         )?;
     let _ = report(100, tr("완료", "Done"));
-    Ok(
-        json!({"directory":dir,"modules":ids,"installed_files":installed_files,"preserved":preserved,
+    let mut result = json!({"directory":dir,"modules":ids,"installed_files":installed_files,"preserved":preserved,
         "repaired":repaired,"migrated":migrated.keys().collect::<Vec<_>>(),
         "action":op,"previous_version":detected.installed_version,"version":p.app.version,
-        "warning":detected.warning,"uninstalled":uninstall, "autoupdate":auto}),
-    )
+        "warning":detected.warning,"uninstalled":uninstall, "autoupdate":auto});
+    if let Some(msi) = registration {
+        result["msi"] = msi;
+    }
+    Ok(result)
 }

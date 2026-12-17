@@ -236,7 +236,6 @@ fn machine_msi_service_tables_and_conflict_detection() {
     .unwrap();
     for (pointer, value, msg) in [
         ("/scope", json!("user"), "machine MSI"),
-        ("/package_format", json!("exe"), "machine scope"),
         ("/services/0/start", json!("disabled"), "disabled service"),
         ("/app/version", json!("1.0.0-beta.1"), "numeric"),
         ("/modules/0/required", json!(false), "mandatory"),
@@ -255,7 +254,26 @@ fn machine_msi_service_tables_and_conflict_detection() {
     fails("msi_ignore_script");
     p["msi_ignore_script"] = json!(true);
     save(&p);
-    let built = cli("build", root, &[], true);
+    let pair = cli("build", root, &["--both"], true);
+    let built = &pair["msi"];
+    let setup = Path::new(pair["exe"]["output"].as_str().unwrap());
+    let plan = cli("plan", setup, &[], true);
+    assert_eq!(plan["scope"], "machine");
+    assert_eq!(plan["services"][0]["name"], svc);
+    assert_eq!(plan["services"][0]["path"], "worker.exe");
+    assert_eq!(
+        plan["services"],
+        cli(
+            "plan",
+            Path::new(built["output"].as_str().unwrap()),
+            &[],
+            true
+        )["services"]
+    );
+    assert_eq!(
+        pair["exe"]["signature"]["certificate_sha256"],
+        built["signature"]["certificate_sha256"]
+    );
     let msi = Path::new(built["output"].as_str().unwrap());
     let info = cli("verify", msi, &[], true);
     assert_eq!(info["upgrade_code"], built["upgrade_code"]);
@@ -268,7 +286,19 @@ fn machine_msi_service_tables_and_conflict_detection() {
         false,
     );
     let mut db = msi::open(msi).unwrap();
-    assert!(!db.has_table("CustomAction"));
+    assert!(db.has_stream("Binary.RsiWizard"));
+    let actions = db.select_rows(Select::table("CustomAction")).unwrap();
+    for action in actions {
+        assert!(matches!(
+            action["Action"].as_str(),
+            Some("RsiWizard" | "RsiLocation")
+        ));
+    }
+    assert!(
+        db.select_rows(Select::table("InstallExecuteSequence"))
+            .unwrap()
+            .all(|row| !matches!(row["Action"].as_str(), Some("RsiWizard" | "RsiApply")))
+    );
     let service = db
         .select_rows(Select::table("ServiceInstall"))
         .unwrap()

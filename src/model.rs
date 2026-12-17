@@ -106,7 +106,7 @@ pub struct Project {
     #[serde(default)]
     pub requirements: Requirements,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AutoUpdate {
     /// Installed EXE path relative to the application directory. Empty uses an EXE shortcut or a unique EXE.
@@ -572,17 +572,11 @@ impl Project {
         for tool in &self.requirements.tools {
             ensure!(id_ok(tool), "expected a tool name on PATH: {tool}");
         }
-        if self.package_format == PackageFormat::Exe {
-            ensure!(
-                self.scope == Scope::User,
-                "machine scope requires package_format=msi"
-            );
-        }
         ensure!(
             self.scope == Scope::Machine || (self.services.is_empty() && self.drivers.is_empty()),
             "services and drivers require a machine MSI"
         );
-        if self.package_format == PackageFormat::Msi {
+        if self.package_format == PackageFormat::Msi || self.scope == Scope::Machine {
             crate::native_msi::validate(self)?;
             crate::driver::validate(&self.drivers)?;
         }
@@ -629,7 +623,7 @@ impl Project {
 
     pub fn directory(&self) -> Result<PathBuf> {
         #[cfg(windows)]
-        if self.package_format == PackageFormat::Msi {
+        if self.package_format == PackageFormat::Msi || self.scope == Scope::Machine {
             use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramFilesX64};
             let base = if self.scope == Scope::Machine {
                 crate::integration::known_folder(FOLDERID_ProgramFilesX64)?

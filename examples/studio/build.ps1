@@ -12,7 +12,7 @@ try {
     Copy-Item -LiteralPath $exe -Destination $payload
     Copy-Item -LiteralPath 'README.md' -Destination $guides
     Copy-Item -LiteralPath 'docs' -Destination $guides -Recurse -Force
-    & $exe build $PSScriptRoot
+    & $exe build $PSScriptRoot --both
     if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
 } finally {
     Pop-Location

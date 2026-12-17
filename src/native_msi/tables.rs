@@ -141,10 +141,17 @@ pub(super) fn component(p: &Project, path: &str) -> Uuid {
 struct Dirs {
     rows: Rows,
     known: BTreeSet<String>,
+    root: &'static str,
 }
 impl Dirs {
     fn new(p: &Project) -> Result<Self> {
         let mut rows = vec![row!["TARGETDIR", N, "SourceDir"]];
+        // Do not expose a writable directory property for machine services.
+        let root = if p.scope == Scope::Machine {
+            "RsiInstallDir"
+        } else {
+            "RSIDIR"
+        };
         let mut parent = if p.scope == Scope::Machine {
             rows.push(row!["ProgramFiles64Folder", "TARGETDIR", "."]);
             "ProgramFiles64Folder".to_owned()
@@ -156,7 +163,7 @@ impl Dirs {
         let folder = relative(&p.app.install_dir, false)?;
         for (i, part) in folder.iter().enumerate() {
             let id = if i + 1 == folder.iter().count() {
-                "RsiInstallDir".into()
+                root.into()
             } else {
                 format!("RsiParent{i}")
             };
@@ -175,10 +182,11 @@ impl Dirs {
         Ok(Self {
             rows,
             known: BTreeSet::new(),
+            root,
         })
     }
     fn dir(&mut self, path: &Path) -> String {
-        let mut base = String::from("RsiInstallDir");
+        let mut base = String::from(self.root);
         let mut rel = String::new();
         for part in path.iter() {
             let segment = part.to_string_lossy();
@@ -199,11 +207,27 @@ pub(super) fn populate(
     p: &Project,
     files: &BTreeMap<String, Entry>,
     cp: CodePage,
+    managed: bool,
 ) -> Result<()> {
     let mut table = |t: &str, s: &str, r: Rows| define(db, cp, t, s, r);
     let app = &p.app;
     let machine = p.scope == Scope::Machine;
+    ensure!(
+        !managed || !machine,
+        "managed MSI payloads require user scope"
+    );
     let upgrade = guid(family(p));
+    let mut dirs = Dirs::new(p)?;
+    let location = format!("[{}]", dirs.root);
+    let mut secure = String::from(
+        "RSI_OLDER;RSI_NEWER;RSI_FRESH;RSI_UPDATE_FROM;RSI_ROLLBACK_FROM;RSI_ACCEPT_ROLLBACK;RSI_ACCEPT_LICENSE",
+    );
+    if !machine {
+        secure.push_str(";RSIDIR");
+    }
+    if managed {
+        secure.push_str(";RSI_ENGINE;RSI_ALLOW_BUILD");
+    }
     let mut props = vec![
         row!["ProductName", app.name.as_str()],
         row!["Manufacturer", app.publisher.as_str()],
@@ -222,10 +246,7 @@ pub(super) fn populate(
         row!["ARPNOMODIFY", "1"],
         row!["ARPPRODUCTICON", PRODUCT_ICON],
         row!["RsiMaintenance", "1"],
-        row![
-            "SecureCustomProperties",
-            "RSI_OLDER;RSI_NEWER;RSI_FRESH;RSI_UPDATE_FROM;RSI_ROLLBACK_FROM;RSI_ACCEPT_ROLLBACK"
-        ],
+        row!["SecureCustomProperties", secure],
     ];
     if machine {
         props.push(row!["ALLUSERS", "1"]);
@@ -234,6 +255,35 @@ pub(super) fn populate(
         props.push(row!["ARPSYSTEMCOMPONENT", "1"]);
     }
     table("Property", "*Property:s72 Value:l0", props)?;
+    table(
+        "Binary",
+        "*Name:s72 Data:v0",
+        vec![row!["RsiWizard", V::Binary]],
+    )?;
+    let mut actions = vec![
+        row![
+            "RsiWizard",
+            2,
+            "RsiWizard",
+            r#"msi-ui "[OriginalDatabase]""#
+        ],
+        row!["RsiLocation", 51, "ARPINSTALLLOCATION", location.clone()],
+    ];
+    if managed {
+        // Immediate, impersonated and before InstallInitialize. The Rust engine
+        // must never start another MSI transaction from this execute action.
+        // A costed MSI directory ends in '\'. Add '.' so the final slash does
+        // not escape the closing quote when Windows parses the argument.
+        actions.push(row![
+            "RsiApply", 2, "RsiWizard",
+            r#"msi-apply "[OriginalDatabase]" "[REMOVE]" "[RSI_ACCEPT_LICENSE]" "[RSI_ALLOW_BUILD]" "[REINSTALL]" "[RSIDIR]." "[ADDLOCAL]" "[REINSTALLMODE]""#
+        ]);
+    }
+    table(
+        "CustomAction",
+        "*Action:s72 Type:i2 Source:S72 Target:S255",
+        actions,
+    )?;
     // Installed Apps uses this ICO. Each shortcut keeps its own target icon.
     table(
         "Icon",
@@ -283,7 +333,32 @@ pub(super) fn populate(
             "Unsupported installation scope."
         ],
     ];
-    let mut dirs = Dirs::new(p)?;
+    if machine {
+        conditions.push(row![
+            "NOT RSIDIR",
+            "A machine package has a fixed destination."
+        ]);
+    }
+    if managed {
+        // UserSID describes the initiating account. The engine also checks
+        // the actual process token before running hooks or build commands.
+        conditions.push(row![
+            r#"NOT (UserSID = "S-1-5-18")"#,
+            "Run this per-user package in the user's session."
+        ]);
+    }
+    if p.steps.iter().any(|s| s.kind == "license") {
+        // MSI mode flags are case- and order-independent. Only 'a' forces
+        // a full reinstall. Native repairs and removal retain prior consent.
+        conditions.push(row![
+            r#"RSI_ACCEPT_LICENSE = "1" OR (Installed AND (REMOVE ~= "ALL" OR (REINSTALL AND NOT (REINSTALLMODE ~>< "a"))))"#,
+            if p.wizard_language == "ko" {
+                "사용권 계약에 동의한 후 RSI_ACCEPT_LICENSE=1을 지정하세요."
+            } else {
+                "Read and accept the license agreement before setting RSI_ACCEPT_LICENSE=1."
+            }
+        ]);
+    }
     let mut components = Rows::new();
     let mut links = Rows::new();
     let mut registry = Rows::new();
@@ -389,7 +464,7 @@ pub(super) fn populate(
     let mut regs = Vec::new();
     for r in &p.registry {
         let mut value = formatted(&r.value)
-            .replace("{directory}", "[RsiInstallDir]")
+            .replace("{directory}", &location)
             .replace("{name}", "[ProductName]")
             .replace("{version}", "[ProductVersion]");
         if value.starts_with('#') {
@@ -401,6 +476,37 @@ pub(super) fn populate(
     let mut controls = Rows::new();
     let mut search = Rows::new();
     let mut locator = Rows::new();
+    if !machine {
+        // The base component owns the saved location. AppSearch overrides an
+        // initial directory property during maintenance, even if the directory
+        // itself disappeared. MSI removes the marker with the final product.
+        let reg = format!(r"Software\RSInstaller\Products\{upgrade}");
+        search.push(row![dirs.root, "SigRsiDir"]);
+        locator.push(row!["SigRsiDir", 1, reg.clone(), "InstallLocation", 18]);
+        let mut marker = |feature: &str, name: &str, value: &str| {
+            let id = format!("Marker{feature}");
+            let cid = format!("C{id}");
+            registry.push(row![id.clone(), 1, reg.clone(), name, value, cid.clone()]);
+            components.push(row![
+                cid.clone(),
+                Uuid::new_v5(&family(p), id.as_bytes()),
+                dirs.root,
+                260,
+                N,
+                id
+            ]);
+            associations.insert((feature.to_owned(), cid));
+        };
+        marker("RsiBase", "InstallLocation", &location);
+        if managed {
+            // Managed module files are owned by the Rust engine. Separate
+            // key paths let Windows Installer retain actual feature states.
+            for module in &p.modules {
+                let id = feature(&module.id);
+                marker(&id, &id, "1");
+            }
+        }
+    }
     for (i, s) in p.services.iter().enumerate() {
         let cid = identifier("C", &key(&relative(&s.path, false)?));
         let start = match s.start {
@@ -488,7 +594,7 @@ pub(super) fn populate(
         components.push(row![
             cid.clone(),
             component(p, &id),
-            "RsiInstallDir",
+            dirs.root,
             if preserve { 260 | 128 } else { 260 },
             N,
             id.clone()
@@ -548,10 +654,17 @@ pub(super) fn populate(
         "*File:s72 Component_:s72 FileName:l255 FileSize:i4 Version:S72 Language:S20 Attributes:I2 Sequence:i2",
         file_rows,
     )?;
+    // RegisterProduct queries Media even for a registry-only package.
+    // A zero-length disk without a cabinet represents that case.
+    let cabinet = if files.is_empty() {
+        N
+    } else {
+        V::from(format!("#{CAB}"))
+    };
     table(
         "Media",
         "*DiskId:i2 LastSequence:i2 DiskPrompt:L64 Cabinet:S255 VolumeLabel:S32 Source:S72",
-        vec![row![1, files.len() as i32, N, format!("#{CAB}"), N, N]],
+        vec![row![1, files.len() as i32, N, cabinet, N, N]],
     )?;
     table(
         "Registry",
@@ -580,6 +693,7 @@ pub(super) fn populate(
         ("CostInitialize", 800),
         ("FileCost", 900),
         ("CostFinalize", 1000),
+        ("RsiLocation", 1050),
         ("MigrateFeatureStates", 1200),
         ("InstallValidate", 1400),
         ("InstallInitialize", 1500),
@@ -605,9 +719,14 @@ pub(super) fn populate(
     } else {
         seq.push(("RemoveExistingProducts", 1501));
     }
+    if managed {
+        seq.push(("RsiApply", 1450));
+    }
+    if !machine || !p.services.is_empty() {
+        seq.push(("AppSearch", 50));
+    }
     if !p.services.is_empty() {
         seq.extend([
-            ("AppSearch", 50),
             ("StopServices", 1900),
             ("DeleteServices", 2000),
             ("InstallServices", 5800),
@@ -620,19 +739,26 @@ pub(super) fn populate(
         schema,
         seq.into_iter()
             .map(|(action, num)| {
-                let condition = if action == "MigrateFeatureStates" {
-                    V::from("NOT Preselected")
-                } else {
-                    N
+                let condition = match action {
+                    "MigrateFeatureStates" => V::from("NOT Preselected"),
+                    "RsiApply" => V::from("NOT RSI_ENGINE AND NOT UPGRADINGPRODUCTCODE"),
+                    _ => N,
                 };
                 row![action, condition, num]
             })
             .collect(),
     )?;
+    // A full-UI open delegates to the signed wizard *before* taking the MSI
+    // execution mutex. Only its /qn or /passive child may run the transaction.
+    // Cancellation therefore cannot accidentally fall through to installation.
+    let wizard = "UILevel = 5 AND NOT REMOVE AND NOT REINSTALL AND NOT UPGRADINGPRODUCTCODE";
     table(
         "InstallUISequence",
         schema,
-        vec![row!["ExecuteAction", N, 1300]],
+        vec![
+            row!["RsiWizard", wizard, 100],
+            row!["ExecuteAction", format!("NOT ({wizard})"), 1300],
+        ],
     )?;
     table(
         "AdminExecuteSequence",

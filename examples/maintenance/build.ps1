@@ -24,6 +24,6 @@ foreach ($version in '1.0.0','2.0.0') {
     $patch = @{app=@{version=$version;publisher='pnpcrow'};settings=@{files=@('settings.json')}}
     $patch | ConvertTo-Json -Depth 5 -Compress | & $rsi apply $project | Out-Null
     if ($LASTEXITCODE) { throw 'Project update failed' }
-    & $rsi build $project
+    & $rsi build $project --both
     if ($LASTEXITCODE) { throw 'Demo build failed' }
 }

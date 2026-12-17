@@ -1,17 +1,26 @@
 # MSI 제작과 Windows 서비스 배포
 
-Windows 10/11 x64용입니다. Studio에서 **프로젝트 → 패키지 형식 → MSI**를 선택하세요. 일반 사용자용과 모든 사용자용을 각각 만들 수 있습니다. 기존 EXE 프로젝트는 설정을 바꾸기 전까지 현재 사용자용 EXE로 빌드됩니다.
+Windows 10/11 x64용입니다. Studio에서 **프로젝트 → 패키지 형식 → EXE와 MSI 함께 빌드**가 기본으로 선택됩니다. CLI는 `rsi build .\notes --both`를 사용합니다. 두 결과물 중 하나만 실행하면 됩니다. 함께 생성한 EXE에는 배포용 MSI와 동일한 서명된 데이터베이스가 들어 있습니다. 두 형식은 같은 제품과 버전으로 등록됩니다.
 
-| 선택 기준 | EXE | MSI |
+![두 형식을 함께 만드는 Studio 프로젝트 설정](paired-build.png)
+
+| 기능 | EXE와 MSI의 동작 | 조건 |
 | --- | --- | --- |
-| 설치 화면 | 테마, 문구, 사용권 확인, 선택 단계 | Windows Installer 기본 진행 화면 또는 무인 실행 |
-| 모듈 | 로컬, OTA, 설치 PC에서 소스 빌드 | 로컬 파일을 내장 CAB로 압축하고 모듈을 Feature에 연결 |
-| 스크립트 | 사용자 권한의 JS 훅 | 실행하지 않음 |
-| 설치 범위 | 현재 사용자 | 현재 사용자 또는 모든 사용자 |
-| 레지스트리 | HKCU | 사용자용 HKCU, 모든 사용자용 HKLM |
-| 시스템 서비스 | 지원하지 않음 | 모든 사용자용에서 Win32 독립 프로세스 서비스 등록 |
-| 드라이버 | 지원하지 않음 | 모든 사용자용에서 패키지 배치 후 관리자가 별도로 적용 |
-| 유지 관리 | 영수증과 원본 EXE | Windows Installer에서 제품과 구성 요소 관리 |
+| 설치 마법사 | 테마, 배경, 아이콘, 고정 크기, 크롬리스 창, 단계별 문구, EULA, 구성 요소 선택 | 대화형 실행 시 WebView2 필요 |
+| 설치 범위 | 사용자별 HKCU 또는 모든 사용자용 HKLM | 제작 시 고정. 사용자용은 최초 설치 폴더 선택 가능 |
+| 유지 관리 | 설치, 리페어, 재설치, 업데이트, 경고 후 다운그레이드 | 제품 ID, 범위, 배포 서명자와 파일 관리 방식 유지 |
+| JS·설정 이전·OTA·소스 빌드 | 사용자용 공통 엔진에서 동일한 스크립트와 설치 결과 기록 사용 | 일반 사용자 세션에서 실행. 소스 빌드 동의 필요 |
+| 앱 자동 업데이트 | 먼저 파일을 준비한 다음 기존 앱 종료, 업데이트, 재실행 | 사용자용 공통 엔진. EXE는 `--autoupdate`, MSI는 `rsi install 파일.msi --autoupdate` |
+| 서비스·드라이버 | 동일한 Windows Installer 구성 요소로 배포 | 모든 사용자용 로컬 모듈. 서명된 드라이버의 적용은 관리자 별도 실행 |
+| 형식별 실행 방식 | EXE는 자체 CLI 인수와 독립적인 사용자용 단일 빌드, MSI는 네이티브 `msiexec` 인수와 배포 도구 통합 | EXE와 MSI를 함께 빌드할 때는 MSI 버전과 데이터베이스 제한이 양쪽에 적용됨 |
+
+## 파일 관리 방식
+
+- **사용자용 공통 엔진**은 EXE를 기본 형식으로 두고 함께 빌드하거나, MSI 프로젝트에 JS, 원격 모듈, 앱 자동 업데이트 설정, 도구·공간 검사를 넣을 때 사용합니다. `rsi verify 파일.msi`에서 `managed`가 `true`입니다. 공통 엔진이 파일, 설정, 바로가기와 레지스트리를 처리하고 Windows Installer가 제품·모듈 선택과 제거 항목을 등록합니다. 모듈 출처에 관계없이 최종 파일로 복구와 업데이트를 판단합니다. 임시 다운로드와 빌드 작업 폴더는 준비 완료, 오류, 취소 시 정리합니다.
+- **네이티브 구성 요소**는 기존의 로컬 파일 전용 MSI 프로젝트와 모든 사용자용 패키지에서 사용합니다. Windows Installer가 CAB 파일, 구성 요소, 레지스트리와 서비스를 직접 관리합니다. 모든 사용자용은 고정된 Program Files 경로를 사용합니다. 사용자 정의 JS와 원격 빌드를 관리자로 실행하지 않습니다. 사용자 정의 훅을 명시적으로 제외하려면 `msi_ignore_script`를 켭니다. 동시 빌드에서는 양쪽에 적용됩니다.
+- 같은 제품을 계속 배포할 때 관리 방식이 바뀌면 기존 제품을 자동으로 인수하지 않습니다. 기존 단독 사용자용 EXE에서 공통 엔진으로 업데이트하는 경우에는 설정과 등록을 이어받습니다. 형식을 번갈아 배포하려면 매번 `--both`로 두 파일을 함께 만드세요.
+
+MSI를 열면 [InstallUISequence](https://learn.microsoft.com/en-us/windows/win32/msi/installuisequence-table)에서 [서명한 마법사](https://learn.microsoft.com/en-us/windows/win32/msi/custom-action-type-2)를 실행합니다. 실제 등록은 마법사에서 요청한 한 번의 무인 실행으로 처리합니다. 취소 시 설치하지 않습니다. 원본 패키지, 마법사, EXE의 서명자와 앱 정보를 대조합니다.
 
 ## 프로젝트 만들기
 
@@ -28,11 +37,11 @@ if ($LASTEXITCODE -ne 0) { throw 'MSI 빌드 실패' }
 & $rsi verify $m.output --certificate-sha256 $m.signature.certificate_sha256
 ```
 
-- `payload`의 README를 실제 파일로 바꾸고 제품마다 **고유한 앱 ID와 전용 설치 경로**를 사용하세요. CLI로 MSI 프로젝트를 만들 때 ID를 생략하면 임의 ID가 저장됩니다. EXE에서 전환할 때는 기본값 `my-app`을 변경하세요. 같은 경로에 EXE와 MSI를 함께 설치하면 두 관리자가 서로의 파일을 변경할 수 있습니다.
+- `payload`의 README를 실제 파일로 바꾸고 제품마다 **고유한 앱 ID와 전용 설치 경로**를 사용하세요. CLI로 MSI 프로젝트를 만들 때 ID를 생략하면 임의 ID가 저장됩니다. EXE에서 전환할 때는 기본값 `my-app`을 변경하세요. 독립된 다른 제품과 설치 경로를 공유하지 마세요.
 - [설치 범위](https://learn.microsoft.com/en-us/windows/win32/msi/installation-context)는 제작 시 지정합니다. `user`는 현재 사용자의 로컬 앱 데이터 아래 `Programs\<install_dir>`, `machine`은 64비트 Program Files 아래 `<install_dir>`를 사용합니다. 모든 사용자용을 무인 설치하려면 관리자 권한이 있는 배포 환경이 필요합니다. Studio에서 프로젝트를 제작하는 데는 관리자 권한이 필요하지 않습니다.
-- 원격 모듈, 사용자 지정 도구 검사, 최소 여유 공간 설정, 사용권 동의 단계가 있으면 검증이 중단됩니다. Windows Installer 자체 디스크 공간 계산을 사용합니다. EXE의 테마와 단계는 프로젝트에 보존됩니다. 직접 작성한 JS가 있다면 명시적으로 `msi_ignore_script: true`를 설정해야 합니다. JS 내용은 MSI에 들어가지 않습니다.
-- 한국어는 Windows-949, 영어는 Windows-1252를 사용합니다. 데이터베이스에서 표현할 수 없는 문자는 빌드 오류로 처리합니다. 내장 CAB 하나에 파일 32,767개까지, 압축 전 합계 2,000,000,000바이트 미만을 지원합니다.
-- `registry`는 선택한 루트 아래 `Software\회사\제품` 경로의 문자열 값입니다. `{directory}`는 MSI에서 끝에 역슬래시가 붙습니다. `Software\RSInstaller`는 내부용입니다. `register_uninstaller: false`는 설치된 앱 목록에서 숨기며 Windows Installer의 제품 등록은 유지됩니다.
+- 사용자용 공통 엔진은 사용자 정의 요구 사항과 빌드 동의를 검사합니다. 네이티브 구성 요소는 Windows Installer의 디스크 공간 계산을 사용합니다. 추가 요구 사항은 마법사와 CLI에서 확인하므로 해당 검사가 필요한 배포는 `rsi install`로 실행하세요.
+- 한국어는 Windows-949, 영어는 Windows-1252를 사용합니다. 데이터베이스에서 표현할 수 없는 문자는 빌드 오류로 처리합니다. 네이티브 구성 요소의 내장 CAB 하나에 파일 32,767개까지, 압축 전 합계 2,000,000,000바이트 미만을 지원합니다.
+- `registry`는 선택한 루트 아래 `Software\회사\제품` 경로의 문자열 값입니다. `{directory}`는 네이티브 구성 요소에서 끝에 역슬래시가 붙습니다. `Software\RSInstaller`는 내부용입니다. `register_uninstaller: false`는 설치된 앱 목록에서 숨기며 Windows Installer의 제품 등록은 유지됩니다.
 
 ## 설치와 버전 관리
 
@@ -46,24 +55,30 @@ if ($LASTEXITCODE -ne 0) { throw '설치 실패' }
 & $rsi uninstall $m.output --silent --certificate-sha256 $pin
 ```
 
-- `install --modules core,guide`처럼 설치할 모듈을 명시하면 필수 모듈과 의존성을 포함합니다. 같은 버전에서 선택을 바꾸려면 `--mode reinstall`을 추가합니다. 생략하면 최초 설치 시 프로젝트 기본값을 사용하고 유지 관리 시 기존 선택을 이어받습니다. `--dir`, `--var`, `--language`, `--cache`, `--allow-build`는 MSI에서 지원하지 않습니다.
-- 버전은 `major.minor.build`이며 최대 `255.255.65535`입니다. 앱 ID와 범위로 UpgradeCode를 정하고 버전까지 포함해 ProductCode를 만듭니다. 빌드마다 PackageCode가 달라집니다. 배포 파일을 변경했다면 버전을 올리세요. [Upgrade 테이블](https://learn.microsoft.com/en-us/windows/win32/msi/upgrade-table)과 [RemoveExistingProducts](https://learn.microsoft.com/en-us/windows/win32/msi/removeexistingproducts-action)를 사용합니다. 설정을 보호해야 할 때는 새 제품이 공유 구성 요소를 등록한 뒤 같은 트랜잭션 안에서 이전 제품을 제거합니다.
-- `rsi install`은 기존 제품의 캐시된 MSI와 새 MSI의 서명자를 비교합니다. Windows Installer에서 MSI를 직접 열면 RS Installer의 작업 선택과 인증서 비교를 거치지 않습니다. 직접 실행의 기본 정책은 다운그레이드 차단입니다. 의도적인 [롤백 절차](maintenance.md)는 `rsi install`을 사용합니다.
-- [REINSTALLMODE](https://learn.microsoft.com/en-us/windows/win32/msi/reinstallmode)의 `p`로 누락된 파일을 복구하고 `a`로 프로그램 파일을 다시 설치합니다. 유지할 설정에는 [NeverOverwrite](https://learn.microsoft.com/en-us/windows/win32/msi/component-table)를 적용합니다. 설정 파일은 선택 모듈을 해제해도 유지되도록 기본 구성 요소로 설치합니다. 명시적인 `uninstall`에서는 Windows Installer가 설정을 포함해 관리 파일을 삭제할 수 있습니다. 별도 보관할 사용자 데이터는 설치 경로 밖에 두세요. `audit`과 `prefetch`는 EXE 전용입니다.
-- CLI는 `/norestart`를 지정합니다. Windows Installer가 3010 또는 1641을 반환하면 JSON에 원래 `exit_code`와 `reboot_required: true`가 표시됩니다. 운영 환경에서 재시작 일정을 별도로 관리하세요.
+- `install --modules core,guide`처럼 설치할 모듈을 명시하면 필수 모듈과 의존성을 포함합니다. 같은 버전에서 선택을 바꾸려면 `--mode reinstall`을 추가합니다. 생략하면 최초 설치 시 프로젝트 기본값을 사용하고 유지 관리 시 기존 선택을 이어받습니다. 사용자 설치 경로는 `--dir`, 마법사 언어는 `--language`를 사용합니다. 공통 엔진은 `--var`, `--cache`, `--allow-build`도 받습니다.
+- 버전은 `major.minor.build`이며 최대 `255.255.65535`입니다. 앱 ID와 범위로 UpgradeCode를 정하고 버전까지 포함해 ProductCode를 만듭니다. 빌드마다 PackageCode가 달라집니다. 배포 파일을 변경했다면 버전을 올리세요. [Upgrade 테이블](https://learn.microsoft.com/en-us/windows/win32/msi/upgrade-table)과 [RemoveExistingProducts](https://learn.microsoft.com/en-us/windows/win32/msi/removeexistingproducts-action)를 사용합니다. 네이티브 구성 요소에서 설정을 보호해야 할 때는 새 제품이 공유 구성 요소를 등록한 뒤 같은 트랜잭션 안에서 이전 제품을 제거합니다.
+- 마법사와 `rsi install`은 이전 제품의 캐시된 MSI와 새 MSI의 서명자를 비교합니다. [다운그레이드](maintenance.md)는 마법사 또는 `rsi install 파일.msi --silent --mode rollback --accept-rollback`으로 실행합니다. 기존 설정을 유지하며 마이그레이션 이전 값은 복원하지 않습니다.
+- [REINSTALLMODE](https://learn.microsoft.com/en-us/windows/win32/msi/reinstallmode)의 `p`로 네이티브 구성 요소의 누락된 파일을 복구하고 `a`로 프로그램 파일을 다시 설치합니다. 유지할 설정에는 [NeverOverwrite](https://learn.microsoft.com/en-us/windows/win32/msi/component-table)를 적용합니다. 설정 파일은 선택 모듈을 해제해도 유지되도록 기본 구성 요소로 설치합니다. 명시적인 `uninstall`에서는 Windows Installer가 설정을 포함해 관리 파일을 삭제할 수 있습니다. 별도 보관할 사용자 데이터는 설치 경로 밖에 두세요. 공통 엔진은 `audit`과 `prefetch`를 지원합니다.
+- CLI는 `/norestart`를 지정합니다. Windows Installer가 3010 또는 1641을 반환하면 JSON에 원래 `exit_code`와 `reboot_required: true`가 표시됩니다. 운영 환경에서 재시작 일정을 별도로 관리하세요. 공통 엔진에서는 이 정보가 `msi` 객체에 들어 있습니다.
+
+### 무인 배포
+
+`rsi install 파일.msi --silent`를 권장합니다. 약관이 있으면 `--accept-license`, 선택한 소스 빌드가 있으면 `--allow-build`가 필요합니다. 자동 업데이트는 [약관 변경 여부](eula.md)를 확인합니다.
+
+배포 도구에서 `msiexec /i 파일.msi /qn /norestart`를 사용하면 마법사를 건너뜁니다. 사전 승인한 경우에 한해 `RSI_ACCEPT_LICENSE=1`과 `RSI_ALLOW_BUILD=1`을 전달할 수 있습니다. 공통 엔진의 무인 설치도 일반 사용자 세션에서 실행해야 합니다. Windows Installer의 작업 순서 안에서 파일을 먼저 반영하므로 그 이후 제품 등록이 실패하면 파일 변경이 남을 수 있습니다. 마법사와 CLI는 등록에 실패하면 파일과 레지스트리 변경을 되돌립니다. `--autoupdate`, 변수, 오프라인 캐시와 명시적인 다운그레이드는 CLI를 사용합니다.
 
 ## Win32 서비스
 
 ![Studio 시스템 서비스 편집 화면](msi-service.png)
 
-[서비스 예제](../examples/windows-service/)의 Rust 코드는 서비스 제어 관리자에 상태를 보고하고 중지 요청을 처리합니다. 다음 명령은 서비스 실행 파일과 MSI를 만들고 계획을 출력합니다. 서비스 등록은 MSI 설치 시 진행됩니다.
+[서비스 예제](../examples/windows-service/)의 Rust 코드는 서비스 제어 관리자에 상태를 보고하고 중지 요청을 처리합니다. 다음 명령은 서비스 실행 파일과 두 설치 파일을 만들고 계획을 출력합니다. 서비스 등록은 설치 시 진행됩니다.
 
 ```powershell
 .\examples\windows-service\build.ps1
 & .\target\release\rsi.exe plan .\examples\windows-service
 ```
 
-`package_format`은 `msi`, `scope`는 `machine`으로 지정합니다. `services`의 각 항목은 다음과 같습니다.
+두 형식 모두 `scope`를 `machine`으로 지정합니다. `services`의 각 항목은 다음과 같습니다.
 
 ```json
 {

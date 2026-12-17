@@ -1,6 +1,6 @@
 use crate::{
     assets, icons,
-    model::{Module, Source, reject_link, relative, under},
+    model::{Module, PackageFormat, Scope, Source, reject_link, relative, under},
     project::{SourceProject, walk},
     sign,
 };
@@ -52,6 +52,10 @@ pub struct Bundle {
     pub exe: PathBuf,
     pub legacy: bool,
     zip: ZipArchive<Payload>,
+    pub msi: Option<std::sync::Arc<crate::native_msi::Verified>>,
+    pub helper: bool,
+    // Keep any extracted helper until the verified ZIP handle is closed.
+    pub temporary: Option<tempfile::TempPath>,
 }
 
 fn pe_subsystem(file: &mut File) -> Result<u64> {
@@ -134,8 +138,19 @@ impl Bundle {
             signature,
             exe,
             legacy,
+            helper: zip.index_for_name("wizard").is_some(),
             zip,
+            msi: None,
+            temporary: None,
         })
+    }
+    pub fn embedded_msi(&mut self) -> Result<Option<tempfile::TempPath>> {
+        if self.zip.index_for_name("engine.msi").is_none() {
+            return Ok(None);
+        }
+        let mut file = tempfile::Builder::new().suffix(".msi").tempfile()?;
+        io::copy(&mut self.zip.by_name("engine.msi")?, &mut file)?;
+        Ok(Some(file.into_temp_path()))
     }
     pub fn extract(
         &mut self,
@@ -171,11 +186,19 @@ pub fn new_file(stage: &Path, rel: &Path) -> Result<File> {
     File::create_new(&path).with_context(|| format!("파일 충돌 또는 쓰기 실패: {}", rel.display()))
 }
 
+#[derive(Clone, Copy)]
+enum Content<'a> {
+    Standalone,
+    Wizard { managed: bool },
+    Wrapper(&'a Path),
+}
+
 fn write_payload(
     file: &mut File,
     root: &Path,
     src: &SourceProject,
     icon: &icons::ResolvedIcon,
+    content: Content,
 ) -> Result<()> {
     // Make double-clicking a generated installer open the wizard without a console.
     let offset = pe_subsystem(file)?;
@@ -193,24 +216,37 @@ fn write_payload(
         zip.start_file(assets::BACKGROUND, artwork)?;
         zip.write_all(&background)?;
     }
-    for m in &src.project.modules {
-        if let Source::Local { path } = &m.source {
-            let base = under(root, path)?;
-            let target = relative(&m.target, true)?;
-            let mut count = 0;
-            walk(&base, &mut |path, rel| {
-                let dest = if base.is_file() && !m.target.is_empty() {
-                    target.clone()
-                } else {
-                    target.join(rel)
-                };
-                let name = dest.to_str().context("invalid Unicode")?.replace('\\', "/");
-                zip.start_file(format!("files/{}/{name}", m.id), options)?;
-                io::copy(&mut File::open(path)?, &mut zip)?;
-                count += 1;
-                Ok(())
-            })?;
-            ensure!(count != 0, "empty local module: {}", m.id);
+    match content {
+        Content::Wrapper(path) => {
+            zip.start_file("engine.msi", artwork)?;
+            io::copy(&mut File::open(path)?, &mut zip)?;
+        }
+        Content::Wizard { .. } => zip.start_file("wizard", artwork)?,
+        Content::Standalone => {}
+    }
+    if matches!(
+        content,
+        Content::Standalone | Content::Wizard { managed: true }
+    ) {
+        for m in &src.project.modules {
+            if let Source::Local { path } = &m.source {
+                let base = under(root, path)?;
+                let target = relative(&m.target, true)?;
+                let mut count = 0;
+                walk(&base, &mut |path, rel| {
+                    let dest = if base.is_file() && !m.target.is_empty() {
+                        target.clone()
+                    } else {
+                        target.join(rel)
+                    };
+                    let name = dest.to_str().context("invalid Unicode")?.replace('\\', "/");
+                    zip.start_file(format!("files/{}/{name}", m.id), options)?;
+                    io::copy(&mut File::open(path)?, &mut zip)?;
+                    count += 1;
+                    Ok(())
+                })?;
+                ensure!(count != 0, "empty local module: {}", m.id);
+            }
         }
     }
     let file = zip.finish()?;
@@ -226,21 +262,13 @@ fn write_payload(
     Ok(())
 }
 
-pub fn build(
+fn signed_exe(
     root: &Path,
     src: &SourceProject,
-    policy: impl FnOnce(&Value) -> Result<()>,
-) -> Result<Value> {
-    src.validate(Some(root))?;
-    if src.project.package_format == crate::model::PackageFormat::Msi {
-        return crate::native_msi::build(root, &src.project, policy);
-    }
+    icon: &icons::ResolvedIcon,
+    content: Content,
+) -> Result<tempfile::TempPath> {
     let dist = root.join("dist");
-    fs::create_dir_all(&dist)?;
-    reject_link(&dist)?;
-    let app = &src.project.app;
-    let icon = icons::resolve(root, &src.project)?;
-    let out = dist.join(format!("{}-{}-setup.exe", app.id, app.version));
     let mut tmp = tempfile::Builder::new()
         .prefix("rsi-")
         .suffix(".exe")
@@ -254,18 +282,98 @@ pub fn build(
     let tmp = tmp.into_temp_path();
     // Resource updates must precede both the ZIP overlay and Authenticode.
     if icon.bytes != icons::DEFAULT {
-        icons::apply(&tmp, &icon)?;
+        icons::apply(&tmp, icon)?;
     }
     {
         let mut file = File::options().read(true).write(true).open(&tmp)?;
-        write_payload(&mut file, root, src, &icon)?;
+        write_payload(&mut file, root, src, icon, content)?;
     }
     sign::sign(root, &tmp)?;
-    let signature = Bundle::open(&tmp)?.signature;
-    policy(&signature)?;
-    let hash = digest(&tmp)?;
-    tmp.persist(&out)?;
-    Ok(
-        json!({"output":std::path::absolute(&out)?,"sha256":hash,"bytes":out.metadata()?.len(),"signature":signature,"icon":icon.source}),
-    )
+    Ok(tmp)
+}
+
+/// Resolve the inputs once. A paired EXE carries the exact same signed MSI
+/// that is also published separately, including the signed wizard inside it.
+pub fn build(
+    root: &Path,
+    src: &SourceProject,
+    both: bool,
+    policy: impl Fn(&Value) -> Result<()>,
+) -> Result<Value> {
+    src.validate(Some(root))?;
+    let dist = root.join("dist");
+    fs::create_dir_all(&dist)?;
+    reject_link(&dist)?;
+    let p = &src.project;
+    let exe = both || p.package_format == PackageFormat::Exe;
+    let msi = both || p.package_format == PackageFormat::Msi;
+    let icon = icons::resolve(root, p)?;
+    let mut ui = src.clone();
+    ui.project.package_format = PackageFormat::Exe;
+    let mut staged = None;
+    let mut msi_info = Value::Null;
+    if msi || p.scope == Scope::Machine {
+        let mut project = p.clone();
+        project.package_format = PackageFormat::Msi;
+        project.validate()?;
+        let managed = src.managed();
+        if !managed || p.msi_ignore_script {
+            ui.script.clear();
+        }
+        let wizard = signed_exe(root, &ui, &icon, Content::Wizard { managed })?;
+        let inner = Bundle::open(&wizard)?;
+        policy(&inner.signature)?;
+        let (tmp, mut info) = crate::native_msi::stage(root, &project, &icon, &wizard, managed)?;
+        if managed {
+            info["files"] = json!(
+                inner
+                    .zip
+                    .file_names()
+                    .filter(|name| name.starts_with("files/"))
+                    .count()
+            );
+        }
+        policy(&info["signature"])?;
+        ensure!(
+            inner.signature["certificate_sha256"] == info["signature"]["certificate_sha256"],
+            "wizard and MSI signers differ"
+        );
+        staged = Some(tmp);
+        msi_info = info;
+    }
+    let mut exe_info = Value::Null;
+    let mut wrapper = None;
+    let out = dist.join(format!("{}-{}-setup.exe", p.app.id, p.app.version));
+    if exe {
+        let content = staged
+            .as_ref()
+            .map_or(Content::Standalone, |path| Content::Wrapper(path));
+        let tmp = signed_exe(root, &ui, &icon, content)?;
+        let signature = Bundle::open(&tmp)?.signature;
+        policy(&signature)?;
+        ensure!(
+            staged.is_none()
+                || signature["certificate_sha256"] == msi_info["signature"]["certificate_sha256"],
+            "EXE and MSI signers differ"
+        );
+        exe_info = json!({"output":std::path::absolute(&out)?,"sha256":digest(&tmp)?,
+            "bytes":tmp.metadata()?.len(),"signature":signature,"icon":icon.source,
+            "package_format":"exe","scope":p.scope});
+        wrapper = Some(tmp);
+    }
+    // Never publish an unsigned or partially written file, including if the
+    // second signature fails or a certificate pin rejects either artifact.
+    if msi && let Some(file) = staged {
+        file.persist(msi_info["output"].as_str().context("missing MSI path")?)?;
+    }
+    if let Some(file) = wrapper {
+        file.persist(&out)?;
+    }
+    Ok(if both {
+        json!({"exe":exe_info,"msi":msi_info})
+    } else if msi {
+        msi_info
+    } else {
+        exe_info
+    })
 }

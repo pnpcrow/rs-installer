@@ -1,5 +1,29 @@
 # 프로젝트와 자동화
 
+## 한 프로젝트에서 EXE와 MSI 만들기
+
+Studio의 **EXE + MSI 빌드**(Ctrl+B)는 프로젝트를 저장하고 두 설치 파일을 서명해 `dist`에 만듭니다. **프로젝트 → 패키지 형식 → EXE와 MSI 함께 빌드**를 끄면 이번 Studio 세션에서 **프로젝트 기본 형식**만 빌드합니다. 이 선택은 `installer.json`에 저장되지 않습니다. **미리 보기**(F5)로 설치 단계를 진행하고 **배포 요약**으로 기본 모듈과 설치 범위를 확인할 수 있습니다.
+
+CLI의 `rsi build`는 기본적으로 `package_format` 한 가지를 빌드합니다. `--both`를 지정하면 EXE에 같은 빌드에서 생성한 서명된 MSI가 포함됩니다. 둘 중 하나만 실행하면 됩니다. 두 형식의 설치 화면을 비교하려면 각각 실행해 설치를 시작하기 전에 닫으세요.
+
+```powershell
+$result = rsi build .\Notes --both --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw '설치 파일 빌드 실패' }
+$result.exe.output
+$result.msi.output
+rsi verify $result.exe.output
+rsi verify $result.msi.output
+```
+
+두 형식 모두 `scope`에 따라 기능이 달라집니다.
+
+| 설치 범위 | 설치 경로 | 지원 기능 |
+| --- | --- | --- |
+| `user` · 현재 사용자 | 기본값 `%LOCALAPPDATA%\Programs\<app.install_dir>`, 변경 가능 | 로컬 파일, OTA 다운로드, 소스 빌드, JavaScript 훅, 앱 자동 업데이트, HKCU |
+| `machine` · 모든 사용자 | `%ProgramFiles%\<app.install_dir>`로 고정 | Windows Installer가 관리자 권한으로 로컬 파일과 HKLM을 배포하고 서비스 등록과 드라이버 파일 배포를 처리 |
+
+모든 사용자용 설치는 사용자 지정 JavaScript를 실행하지 않습니다. 훅이 필요 없는 프로젝트는 기본 예제를 그대로 두거나 스크립트를 비워 두세요. 사용자 지정 코드를 프로젝트에 보관하면서 배포에서 제외하려면 `msi_ignore_script`를 `true`로 설정합니다. [드라이버 저장소 등록](drivers.md)은 별도의 관리자 작업입니다.
+
 ## 프로젝트 파일
 
 `rsi init <폴더> --id <앱ID> --name <표시이름> [--language ko|en] [--theme ferris]`로 시작합니다. 프로젝트를 열기 전 출처를 확인하세요. 파일 경로는 프로젝트를 기준으로 하고, 대상 경로는 설치 폴더를 기준으로 합니다. 구분자는 `/`와 `\` 모두 허용됩니다. JSON 안에서 역슬래시는 두 번 씁니다.
@@ -7,17 +31,17 @@
 | 필드 | 사용법 |
 | --- | --- |
 | `format` | 현재 값은 `1` |
-| `package_format`, `scope` | 기본값 `exe`, `user`. [MSI](msi.md)는 `user`와 `machine` 지원. `init`에서 `--package-format`, `--scope`로 지정 |
-| `services`, `drivers` | 모든 사용자용 MSI의 [Win32 서비스](msi.md)와 [제조사 드라이버](drivers.md) 배열 |
-| `msi_ignore_script` | 사용자 지정 JS를 MSI에서 제외하는 데 동의하면 `true`. 기본값 `false` |
+| `package_format`, `scope` | 기본 형식 `exe` 또는 [`msi`](msi.md), 설치 범위 `user` 또는 `machine`. 기본값은 `exe`, `user`. `init`에서 `--package-format`, `--scope`로 각각 지정 |
+| `services`, `drivers` | 모든 사용자용 [Win32 서비스](msi.md)와 [제조사 드라이버](drivers.md) 배열 |
+| `msi_ignore_script` | 기본값 `false`. `true`이면 MSI와 이를 포함하는 EXE에서 JavaScript 훅을 제외. 동시 빌드 시 양쪽 모두 적용 |
 | `settings.files` | [유지할 설정 파일](maintenance.md)의 설치 후 상대 경로 배열. 예시 `["config/preferences.json", "settings.ini"]` |
-| `autoupdate` | [EXE 자동 업데이트](autoupdate.md) 후 다시 실행할 `executable`, `args`와 선택 공지 `notice`, 종료 정책 `timeout_secs`, `force_close` |
-| `app` | 고유한 `id`, 표시용 `name`, SemVer `version`, `publisher`, `description`, 기본 설치 하위 폴더 `install_dir` |
+| `autoupdate` | [현재 사용자 자동 업데이트](autoupdate.md) 후 다시 실행할 `executable`, `args`와 선택 공지 `notice`, 종료 정책 `timeout_secs`, `force_close` |
+| `app` | 고유한 `id`, 표시용 `name`, SemVer `version`, `publisher`, `description`, 기본 설치 하위 폴더 `install_dir`. MSI를 포함하는 빌드는 게시자와 숫자로만 구성된 `major.minor.patch` 버전(최대 `255.255.65535`) 필요 |
 | `wizard_language` | 기본 마법사 UI에 사용할 `ko` 또는 `en` |
 | `icon` | 설치 프로젝트 안의 ICO 또는 PNG 경로. 생략하거나 빈 문자열이면 [앱 EXE에서 자동 선택](themes.md) |
 | `theme` | `accent`, `background`, `foreground`, `sidebar`는 #RRGGBB, `layout`은 `sidebar`·`top`·`minimal`·`poster`, `radius`는 0–40, `font`는 설치 PC의 글꼴 |
-| `theme.chromeless` | EXE의 기본 창 테두리와 제목 표시줄을 숨기려면 `true`. 기본값은 `false` |
-| `theme.resizable` | EXE 설치 창의 크기 조절과 최대화를 허용하는 기본값은 `true`. `false`로 지정하면 820×540 논리 픽셀로 고정하고 전체 화면 전환도 제한 |
+| `theme.chromeless` | 설치 마법사의 기본 창 테두리와 제목 표시줄을 숨기려면 `true`. 기본값은 `false` |
+| `theme.resizable` | 설치 창의 크기 조절과 최대화를 허용하는 기본값은 `true`. `false`로 지정하면 820×540 논리 픽셀로 고정하고 전체 화면 전환도 제한 |
 | `theme.backdrop` | 전체 단계에 적용할 배경. 기본값 `none`, 내장 그림 `ferris`, 사용자 파일 `image`. 파일은 `theme.background_image`에 프로젝트 상대 경로로 지정 |
 | `theme.image_fit`, `theme.image_position` | 크기는 `contain`(맞추기) 또는 `cover`(채우기). 위치는 `auto`, `left`, `center`, `right` |
 | `theme.content_position` | 포스터 본문과 버튼을 `left` 또는 `right`(기본값)에 배치 |
@@ -28,7 +52,7 @@
 | `script` | UTF-8 JavaScript 파일. 기본값은 `hooks.js` |
 | `register_uninstaller` | Windows 설치된 앱 목록에 등록. 기본값은 `true` |
 | `shortcuts` | 예시 항목 `{"location":"start_menu","name":"Notes","path":"bin/notes.exe"}`. `desktop`도 지원 |
-| `registry` | 현재 사용자 HKCU 또는 모든 사용자용 MSI의 HKLM 문자열 값. 유지할 설정 예시 `{"key":"Software\\Example\\Notes","name":"Theme","value":"light","preserve":true}` |
+| `registry` | 현재 사용자 HKCU 또는 모든 사용자 HKLM 문자열 값. 유지할 설정 예시 `{"key":"Software\\Example\\Notes","name":"Theme","value":"light","preserve":true}` |
 
 단계는 `welcome`, `license`, `components`, `directory`, `review`, `custom`, `install`, `finish` 중에서 선택합니다. `custom`은 여러 개 둘 수 있습니다. 최소 한 개의 사전 단계 뒤에 `install`과 `finish`를 순서대로 둡니다. 선택 사항인 [사용권 계약](eula.md)은 `steps`의 `license` 단계에 전문을 저장하며 `welcome` 바로 뒤에 위치합니다. 시작 단계가 없으면 첫 단계입니다. 문구에 `{name}`, `{version}`, `{publisher}`, `{description}`, `{directory}`를 쓸 수 있습니다. 레지스트리 값에서는 이름, 버전, 설치 경로를 지원합니다.
 
@@ -50,24 +74,24 @@
 | `rsi validate <폴더>` | 구문·파일·의존성·원격 설정 검사. 원격 주소에 연결하거나 훅을 실행하지 않음 |
 | `rsi plan <폴더 또는 EXE·MSI>` | 선택 결과, 의존 순서, 실행 명령, 관리자 권한 필요 여부와 서비스·드라이버 설정 출력 |
 | `rsi hash <파일>` | SHA-256 출력 |
-| `rsi prefetch <폴더 또는 EXE>` | 선택한 원격 입력만 검증해 캐시에 저장 |
-| `rsi build <폴더>` | 단일 EXE 또는 MSI를 작성하고 서명. 검증이 끝난 결과만 dist에 게시 |
+| `rsi prefetch <폴더 또는 EXE·MSI>` | 선택한 원격 입력만 검증해 재사용할 캐시에 저장 |
+| `rsi build <폴더> [--both]` | 기본 형식 하나를 서명하거나 `--both`로 두 파일을 함께 서명. 단일 출력 경로는 `output`, 동시 출력은 `exe.output`과 `msi.output` |
 | `rsi verify <EXE·MSI>` | 설치 파일 서명, 내장 프로젝트, 파일 SHA-256 확인 |
 | `rsi install <EXE·MSI>` | [설치 버전 감지](maintenance.md). `--mode install|update|repair|reinstall|rollback`으로 작업 지정. 무인 롤백 시 `--accept-rollback` 필수 |
-| `rsi install <EXE> --autoupdate` | 설치된 구버전의 프로세스를 닫고 업데이트한 뒤 다시 실행. `setup.exe --autoupdate`로도 실행 가능 |
-| `rsi audit <설치경로>` | EXE 설치 기록과 비교한 `healthy`, `missing`, `changed` 확인. 자동화에서는 `healthy` 값을 검사 |
+| `rsi install <EXE·MSI> --autoupdate` | 현재 사용자용 앱의 구버전 프로세스를 닫고 업데이트한 뒤 다시 실행. `setup.exe --autoupdate`로도 실행 가능 |
+| `rsi audit <설치경로>` | RS Installer 설치 기록이 있는 경로에서 `healthy`, `missing`, `changed` 확인. 자동화에서는 `healthy` 값을 검사 |
 | `rsi repair <EXE·MSI>` | 같은 버전의 누락 파일·설정 복구. 수정된 프로그램 파일도 교체하려면 `install --mode reinstall` |
-| `rsi uninstall <EXE·MSI>` | EXE는 변경 파일을 남김. MSI는 수정한 관리 파일도 삭제할 수 있음 |
-| `rsi driver <폴더 또는 설치한 MSI> <id>` | INF·CAT 검증과 계획 출력. 관리자 권한에서 `--apply`로 적용 |
+| `rsi uninstall <EXE·MSI>` | RS Installer가 관리하는 변경 파일은 남김. [Windows Installer가 직접 관리하는 구성 요소](msi.md)는 수정한 파일도 삭제할 수 있음 |
+| `rsi driver <폴더 또는 설치한 EXE·MSI> <id>` | INF·CAT 검증과 계획 출력. 관리자 권한에서 `--apply`로 적용 |
 
-### EXE 실행 옵션
+### 설치 실행 옵션
 
-생성한 설치 EXE 자체도 `install`, `repair`, `uninstall`, `plan`, `verify`, `prefetch`를 지원합니다. 이때 EXE 경로 인수는 생략합니다. Windows GUI 실행 파일의 종료 코드와 출력을 수집할 때는 프로세스가 끝날 때까지 기다리고 출력을 리디렉션하거나 `rsi.exe`로 호출하세요. [MSI 명령과 옵션](msi.md)은 별도로 설명합니다.
+두 형식에 같은 옵션을 전달하려면 `rsi install .\setup.exe` 또는 `rsi install .\setup.msi`를 사용합니다. 생성한 설치 EXE 자체도 `install`, `repair`, `uninstall`, `plan`, `verify`, `prefetch`를 지원합니다. 이때 EXE 경로 인수는 생략합니다. Windows GUI 실행 파일의 종료 코드와 출력을 수집할 때는 프로세스가 끝날 때까지 기다리고 출력을 리디렉션하거나 `rsi.exe`로 호출하세요. [Windows Installer 전용 옵션](msi.md)은 별도로 설명합니다.
 
 - `--modules a,b`는 기본 선택을 대체합니다. 필수 요소와 전이 의존성은 항상 추가합니다. 복구·제거는 설치 기록에 따릅니다.
-- `--dir 폴더`는 설치 경로를 지정합니다. 생략하면 등록된 설치 경로나 기본 경로를 조회합니다. Windows에 등록하지 않은 사용자 지정 경로는 다시 지정하세요.
+- `--dir 폴더`는 현재 사용자용 앱의 설치 경로를 지정합니다. 생략하면 등록된 설치 경로나 기본 경로를 조회합니다. Windows에 등록하지 않은 사용자 지정 경로는 다시 지정하세요. 모든 사용자용 설치에서는 경로를 변경할 수 없습니다.
 - `--var key=value` 형식의 키는 영문자·숫자로 시작하는 ASCII 식별자여야 합니다. 예를 들어 `--var channel=beta`를 전달하면 `ctx.variables.channel`에서 읽습니다. 여러 번 지정할 수 있고 설치 기록에 저장되므로 비밀값을 전달하지 마세요.
-- `--accept-license`, `--allow-build`는 무인 실행에서 동의를 명시합니다. 리페어는 기존 약관 동의를 유지합니다. 소스 빌드를 다시 실행하는 경우 빌드 동의가 필요합니다. `--cache 폴더`, `--offline`은 원격 모듈의 캐시 사용을 제어합니다.
+- `--accept-license`, `--allow-build`는 무인 실행에서 동의를 명시합니다. 리페어는 기존 약관 동의를 유지합니다. 소스 빌드를 다시 실행하는 경우 빌드 동의가 필요합니다. 기본 임시 다운로드와 빌드 파일은 작업 종료 시 정리합니다. 캐시를 재사용하려면 [`prefetch`, `--cache`, `--offline`](remote.md)을 사용하세요.
 - `--certificate-sha256`으로 배포자 인증서를 고정하고 `--require-trusted`로 로컬 신뢰 검사도 요구합니다. [인증서 운영](signing.md) 지침을 확인하세요.
 
 ### PowerShell 7 예제

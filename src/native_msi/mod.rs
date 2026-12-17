@@ -1,9 +1,12 @@
-//! Native x64 Windows Installer packages. No nested EXE or elevated script actions.
+//! x64 Windows Installer packages with a shared, signed interactive wizard.
+mod bridge;
 mod runtime;
 mod state;
 mod tables;
 
-pub use runtime::{check_options, is_msi, read, run, run_driver};
+pub use bridge::{apply, open, run, unwrap_exe};
+pub use runtime::run as run_legacy;
+pub use runtime::{Verified, is_msi, read, run_driver};
 pub use state::detect;
 
 use crate::{
@@ -26,6 +29,11 @@ use uuid::Uuid;
 const PROJECT_STREAM: &str = "RSI.Project";
 const CAB: &str = "payload.cab";
 const PRODUCT_ICON: &str = "RsiApp.ico";
+const WIZARD: &str = "Binary.RsiWizard";
+
+pub fn installed_directory(p: &Project) -> Result<Option<PathBuf>> {
+    Ok(state::lookup(p)?.and_then(|v| v.directory))
+}
 
 struct Entry {
     src: PathBuf,
@@ -76,20 +84,18 @@ pub fn validate(p: &Project) -> Result<()> {
         !p.app.publisher.trim().is_empty(),
         "MSI requires a publisher"
     );
-    ensure!(
-        p.modules
-            .iter()
-            .all(|m| matches!(m.source, Source::Local { .. })),
-        "MSI supports local modules only. Use EXE for OTA and source builds."
-    );
-    ensure!(
-        !p.steps.iter().any(|s| s.kind == "license"),
-        "MSI has no RS license dialog. Use EXE to require license consent."
-    );
-    ensure!(
-        p.requirements.tools.is_empty() && p.requirements.min_free_mb == 0,
-        "MSI performs native costing and cannot run custom EXE requirements."
-    );
+    if p.scope == Scope::Machine {
+        ensure!(
+            p.modules
+                .iter()
+                .all(|m| matches!(m.source, Source::Local { .. })),
+            "Machine packages support local modules only. Use user scope for OTA and source builds."
+        );
+        ensure!(
+            p.autoupdate == Default::default(),
+            "Automatic app restart requires user scope"
+        );
+    }
     let mut names = HashSet::new();
     let mut paths = HashSet::new();
     let mut display = HashSet::new();
@@ -260,7 +266,14 @@ pub fn check_inputs(root: &Path, p: &Project) -> Result<()> {
     Ok(())
 }
 
-fn create(path: &Path, p: &Project, files: &BTreeMap<String, Entry>, icon: &[u8]) -> Result<()> {
+fn create(
+    path: &Path,
+    p: &Project,
+    files: &BTreeMap<String, Entry>,
+    icon: &[u8],
+    wizard: &Path,
+    managed: bool,
+) -> Result<()> {
     let file = File::options()
         .read(true)
         .write(true)
@@ -297,30 +310,42 @@ fn create(path: &Path, p: &Project, files: &BTreeMap<String, Entry>, icon: &[u8]
     });
     summary.set_creating_application(concat!("RS Installer ", env!("CARGO_PKG_VERSION")));
     summary.set_creation_time_to_now();
-    tables::populate(&mut pkg, p, files, codepage)?;
+    let mut components = p.clone();
+    if managed {
+        components.registry.clear();
+        components.shortcuts.clear();
+        components.settings.files.clear();
+    }
+    tables::populate(&mut pkg, &components, files, codepage, managed)?;
+    io::copy(&mut File::open(wizard)?, &mut pkg.write_stream(WIZARD)?)?;
+    if managed {
+        pkg.write_stream("RSI.Managed")?.write_all(b"1")?;
+    }
     // MSI binary fields refer to a separate stream named Table.PrimaryKey.
     // Include it in the database before the final Authenticode signature.
     pkg.write_stream(&format!("Icon.{PRODUCT_ICON}"))?
         .write_all(icon)?;
-    let mut builder = cab::CabinetBuilder::new();
-    let folder = builder.add_folder(cab::CompressionType::MsZip);
-    for file in files.values() {
-        folder.add_file(&file.file_id);
+    if !managed {
+        let mut builder = cab::CabinetBuilder::new();
+        let folder = builder.add_folder(cab::CompressionType::MsZip);
+        for file in files.values() {
+            folder.add_file(&file.file_id);
+        }
+        let mut writer = builder.build(tempfile::tempfile()?)?;
+        for file in files.values() {
+            let mut sink = writer.next_file()?.context("CAB entry missing")?;
+            ensure!(sink.file_name() == file.file_id, "unexpected CAB order");
+            let count = io::copy(&mut File::open(&file.src)?, &mut sink)?;
+            ensure!(
+                count == file.size as u64,
+                "file changed during build: {}",
+                file.src.display()
+            );
+        }
+        let mut cab = writer.finish()?;
+        cab.rewind()?;
+        io::copy(&mut cab, &mut pkg.write_stream(CAB)?)?;
     }
-    let mut writer = builder.build(tempfile::tempfile()?)?;
-    for file in files.values() {
-        let mut sink = writer.next_file()?.context("CAB entry missing")?;
-        ensure!(sink.file_name() == file.file_id, "unexpected CAB order");
-        let count = io::copy(&mut File::open(&file.src)?, &mut sink)?;
-        ensure!(
-            count == file.size as u64,
-            "file changed during build: {}",
-            file.src.display()
-        );
-    }
-    let mut cab = writer.finish()?;
-    cab.rewind()?;
-    io::copy(&mut cab, &mut pkg.write_stream(CAB)?)?;
     let mut manifest = serde_json::to_vec(p)?;
     // Avoid miniature signed CFB files on which the Windows MSI SIP fails.
     manifest.resize(manifest.len().max(4096), b' ');
@@ -329,9 +354,18 @@ fn create(path: &Path, p: &Project, files: &BTreeMap<String, Entry>, icon: &[u8]
     Ok(())
 }
 
-pub fn build(root: &Path, p: &Project, policy: impl FnOnce(&Value) -> Result<()>) -> Result<Value> {
-    let files = inputs(root, p)?;
-    let icon = crate::icons::resolve(root, p)?;
+pub fn stage(
+    root: &Path,
+    p: &Project,
+    icon: &crate::icons::ResolvedIcon,
+    wizard: &Path,
+    managed: bool,
+) -> Result<(tempfile::TempPath, Value)> {
+    let files = if managed {
+        BTreeMap::new()
+    } else {
+        inputs(root, p)?
+    };
     let dist = root.join("dist");
     fs::create_dir_all(&dist)?;
     reject_link(&dist)?;
@@ -345,17 +379,17 @@ pub fn build(root: &Path, p: &Project, policy: impl FnOnce(&Value) -> Result<()>
         .suffix(".msi")
         .tempfile_in(&dist)?
         .into_temp_path();
-    create(&tmp, p, &files, &icon.bytes)?;
+    create(&tmp, p, &files, &icon.bytes, wizard, managed)?;
     sign::sign(root, &tmp)?;
     let bundle = read(&tmp)?;
-    policy(&bundle.signature)?;
     let signature = bundle.signature.clone();
     drop(bundle);
     let sha256 = digest(&tmp)?;
-    tmp.persist(&out)?;
-    Ok(
+    let bytes = tmp.metadata()?.len();
+    Ok((
+        tmp,
         json!({"output":std::path::absolute(&out)?,"sha256":sha256,"signature":signature,
-        "bytes":out.metadata()?.len(),"package_format":"msi","scope":p.scope,"icon":icon.source,
+        "bytes":bytes,"managed":managed,"package_format":"msi","scope":p.scope,"icon":icon.source,
         "product_code":guid(product(p)),"upgrade_code":guid(family(p)),"files":files.len()}),
-    )
+    ))
 }

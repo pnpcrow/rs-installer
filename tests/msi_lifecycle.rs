@@ -57,6 +57,9 @@ struct Package {
 impl Package {
     fn build(root: &Path) -> Result<Self> {
         let result = invoke(&mut rsi("build", root))?;
+        Self::from_result(root, &result)
+    }
+    fn from_result(root: &Path, result: &Value) -> Result<Self> {
         ensure!(result["scope"] == "user" && result["package_format"] == "msi");
         let path = PathBuf::from(result["output"].as_str().context("missing MSI")?);
         ensure!(path.parent() == Some(root.join("dist").as_path()));
@@ -123,6 +126,7 @@ impl Drop for Package {
 #[test]
 #[ignore = "installs and removes a real per-user Windows Installer product"]
 fn signed_user_msi_lifecycle() -> Result<()> {
+    let _guard = MSI_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let id = format!("RsiTest{}", Uuid::new_v4().simple());
@@ -322,7 +326,12 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     );
     let downgrade = first.command("install").output()?;
     assert!(!downgrade.status.success(), "downgrade was accepted");
-    let error: Value = serde_json::from_slice(&downgrade.stderr)?;
+    // Both installer formats now stream JSON progress before the final
+    // diagnostic. Validate each record, then check the actual refusal.
+    let diagnostics = serde_json::Deserializer::from_slice(&downgrade.stderr)
+        .into_iter::<Value>()
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let error = diagnostics.last().context("missing downgrade error")?;
     assert!(
         error["error"]
             .as_str()
@@ -364,5 +373,121 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     invoke(&mut first.command("uninstall"))?;
     assert!(!dir.try_exists()? && !shortcut.try_exists()?);
     assert!(read("Preference").is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+    Ok(())
+}
+
+static MSI_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+#[ignore = "installs disposable signed EXE/MSI pairs and checks Windows Installer registration"]
+fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
+    let _guard = MSI_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let id = format!("RsiPair{}", Uuid::new_v4().simple());
+    let directory = root.join("한글 app folder");
+    let mut p = invoke(rsi("init", root).args(["--id", &id, "--name", &id]))?["project"].take();
+    p["settings"]["files"] = json!(["settings.ini"]);
+    fs::write(root.join("installer.json"), serde_json::to_vec(&p)?)?;
+    fs::write(root.join("payload/settings.ini"), "factory")?;
+    fs::write(
+        root.join("hooks.js"),
+        "function afterInstall(c){ writeFile('stamp',c.app.version); }",
+    )?;
+    invoke(rsi("eula", root).arg("--standard"))?;
+    let pair = |version: &str| -> Result<(Package, PathBuf)> {
+        invoke(rsi("set", root).args(["/app/version", &json!(version).to_string()]))?;
+        fs::write(root.join("payload/README.txt"), version)?;
+        let result = invoke(rsi("build", root).arg("--both"))?;
+        let pkg = Package::from_result(root, &result["msi"])?;
+        ensure!(result["msi"]["managed"] == true);
+        ensure!(result["exe"]["signature"]["certificate_sha256"] == pkg.pin);
+        Ok((
+            pkg,
+            PathBuf::from(result["exe"]["output"].as_str().unwrap()),
+        ))
+    };
+    let (one, first) = pair("1.0.0")?;
+    let (two, second) = pair("2.0.0")?;
+    assert_eq!(one.family, two.family);
+    let exe = |path: &Path| {
+        let mut cmd = Command::new(path);
+        cmd.args(["install", "--silent", "--accept-license"]);
+        cmd
+    };
+    let run = |cmd: &mut Command| -> Result<Value> {
+        let out = cmd.output()?;
+        ensure!(
+            out.status.success(),
+            "{cmd:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(serde_json::from_slice(&out.stdout)?)
+    };
+    assert_eq!(one.plan()?["requires_license"], true);
+    assert!(
+        !one.command("install")
+            .arg("--dir")
+            .arg(&directory)
+            .output()?
+            .status
+            .success()
+    );
+    assert!(!msiexec().arg("/i").arg(&one.path).status()?.success());
+    assert!(!directory.exists());
+    assert_eq!(
+        run(exe(&first).arg("--dir").arg(&directory))?["action"],
+        "install"
+    );
+    assert_eq!(product_state(&one.code), INSTALLSTATE_DEFAULT);
+    let readme = directory.join("README.txt");
+    let settings = directory.join("settings.ini");
+    let stamp = directory.join("stamp");
+    assert_eq!(fs::read_to_string(&stamp)?, "1.0.0");
+    fs::write(&settings, "user")?;
+    fs::remove_file(&readme)?;
+    assert_eq!(one.plan()?["detection"]["missing_files"], 1);
+    one.install(&[], "repair")?;
+    assert_eq!(fs::read_to_string(&readme)?, "1.0.0");
+    assert_eq!(
+        run(exe(&first).args(["--mode", "reinstall"]))?["action"],
+        "reinstall"
+    );
+    assert_eq!(fs::read_to_string(&settings)?, "user");
+    two.install(&["--accept-license"], "update")?;
+    assert_eq!(product_state(&one.code), INSTALLSTATE_UNKNOWN);
+    assert_eq!(fs::read_to_string(&stamp)?, "2.0.0");
+    assert_eq!(run(&mut exe(&second))?["action"], "repair");
+    assert_eq!(one.plan()?["action"], "rollback");
+    assert!(!exe(&first).output()?.status.success());
+    assert_eq!(
+        run(exe(&first).args(["--mode", "rollback", "--accept-rollback"]))?["action"],
+        "rollback"
+    );
+    assert_eq!(product_state(&two.code), INSTALLSTATE_UNKNOWN);
+    assert_eq!(fs::read_to_string(&settings)?, "user");
+    assert_eq!(fs::read_to_string(&readme)?, "1.0.0");
+    // Installed Apps invokes the cached database with REMOVE=ALL.
+    ensure!(
+        msiexec().args(["/x", &one.code]).status()?.success(),
+        "ARP uninstall failed"
+    );
+    assert!(!stamp.exists() && !readme.exists());
+    assert_eq!(product_state(&one.code), INSTALLSTATE_UNKNOWN);
+    // A raw silent MSI still installs the payload and runs JavaScript.
+    use std::os::windows::process::CommandExt;
+    ensure!(
+        msiexec()
+            .arg("/i")
+            .arg(&two.path)
+            .arg("RSI_ACCEPT_LICENSE=1")
+            .raw_arg(format!(r#"RSIDIR="{}""#, directory.display()))
+            .status()?
+            .success(),
+        "raw silent install failed"
+    );
+    assert_eq!(fs::read_to_string(stamp)?, "2.0.0");
+    run(two.command("uninstall").arg("--dir").arg(&directory))?;
+    assert_eq!(product_state(&two.code), INSTALLSTATE_UNKNOWN);
     Ok(())
 }

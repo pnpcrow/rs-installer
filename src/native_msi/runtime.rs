@@ -24,15 +24,18 @@ pub struct Verified {
     pub signature: Value,
     pub project: Project,
     maintenance: bool,
+    pub managed: bool,
+    pub wizard: bool,
     // Keep the verified source locked against writes and replacement during msiexec.
-    path: PathBuf,
+    pub(super) path: PathBuf,
     _dirs: Vec<File>,
     _lock: File,
+    pub(super) temporary: Option<tempfile::TempPath>,
 }
 impl Verified {
     pub fn describe(&self) -> Result<Value> {
         Ok(
-            json!({"signature":self.signature,"project":self.project,"sha256":package::digest(&self.path)?,
+            json!({"signature":self.signature,"managed":self.managed,"wizard":self.wizard,"project":self.project,"sha256":package::digest(&self.path)?,
             "product_code":guid(product(&self.project)),"upgrade_code":guid(family(&self.project))}),
         )
     }
@@ -49,8 +52,10 @@ pub fn read(path: &Path) -> Result<Verified> {
     let (dirs, lock) = (Vec::new(), File::open(&path)?);
     let signature = sign::verify(&path)?;
     let mut db = msi::open(&path)?;
+    let wizard = db.has_stream(super::WIZARD);
+    let managed = db.has_stream("RSI.Managed");
     ensure!(
-        db.has_stream(CAB) && db.has_stream(PROJECT_STREAM),
+        (if managed { wizard } else { db.has_stream(CAB) }) && db.has_stream(PROJECT_STREAM),
         "expected a native RS Installer MSI"
     );
     let mut data = Vec::new();
@@ -64,6 +69,10 @@ pub fn read(path: &Path) -> Result<Verified> {
         "unexpected package format"
     );
     project.validate()?;
+    ensure!(
+        !managed || project.scope == Scope::User,
+        "managed MSI requires user scope"
+    );
     let mut props = std::collections::BTreeMap::new();
     for row in db.select_rows(msi::Select::table("Property").columns(&["Property", "Value"]))? {
         let name = row[0].as_str().context("invalid MSI property")?.to_owned();
@@ -89,6 +98,9 @@ pub fn read(path: &Path) -> Result<Verified> {
     );
     Ok(Verified {
         project,
+        managed,
+        wizard,
+        temporary: None,
         signature,
         maintenance: props.get("RsiMaintenance").is_some_and(|v| v == "1"),
         path,
@@ -139,11 +151,18 @@ pub fn run_driver(
         let src = SourceProject::load(source)?;
         src.project.validate()?;
         (src.project, source.to_owned())
-    } else {
+    } else if is_msi(source) {
         let bundle = read(source)?;
         verify(&bundle.signature)?;
         let directory = bundle.project.directory()?;
         (bundle.project, directory)
+    } else {
+        let bundle = package::Bundle::open(source)?;
+        verify(&bundle.signature)?;
+        let bundle = super::bridge::unwrap_exe(bundle)?;
+        ensure!(bundle.msi.is_some(), "expected a machine installer");
+        let directory = bundle.source.project.directory()?;
+        (bundle.source.project, directory)
     };
     ensure!(
         project.scope == Scope::Machine,
@@ -194,18 +213,14 @@ fn msiexec() -> Result<PathBuf> {
     anyhow::bail!("Windows Installer is required")
 }
 
-pub fn check_options(opts: &Options) -> Result<()> {
+fn check_options(opts: &Options) -> Result<()> {
     ensure!(
         !opts.autoupdate,
-        "--autoupdate requires a generated setup EXE"
+        "--autoupdate requires a user package with the shared engine"
     );
     ensure!(
-        opts.dir.is_none()
-            && opts.variables.is_empty()
-            && opts.language.is_none()
-            && opts.cache.is_none()
-            && !opts.allow_build,
-        "MSI uses its authored directory, language and local files. Remove EXE-only flags."
+        opts.variables.is_empty() && opts.cache.is_none() && !opts.allow_build,
+        "Native components use local files and do not accept script variables or build flags."
     );
     Ok(())
 }
@@ -272,7 +287,9 @@ fn missing_value(_: Scope, _: &crate::model::Registry) -> Result<bool> {
 pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Value> {
     use Operation::*;
     let p = &bundle.project;
-    check_options(opts)?;
+    if !bundle.managed {
+        check_options(opts)?;
+    }
     let installed = state::lookup(p)?;
     let detected = state::describe(p, installed.as_ref())?;
     let mut maintenance = bundle.maintenance;
@@ -288,8 +305,14 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
             guid(product(&cached.project)) == previous.code,
             "cached MSI identity mismatch"
         );
+        ensure!(
+            cached.managed == bundle.managed,
+            "Existing installer uses a different component model. Uninstall it first."
+        );
         if requested != Uninstall {
-            check_settings(&cached.project, p)?;
+            if !bundle.managed {
+                check_settings(&cached.project, p)?;
+            }
             if detected.action == Repair {
                 maintenance = cached.maintenance;
             }
@@ -332,7 +355,7 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
     };
     let mut command = std::process::Command::new(msiexec()?);
     let mut registry = Vec::new();
-    if maintenance && op != Uninstall {
+    if maintenance && !bundle.managed && op != Uninstall {
         for value in p.registry.iter().filter(|r| !r.preserve) {
             if op != Repair || missing_value(p.scope, value)? {
                 registry.push(super::tables::registry_feature(&value.key, &value.name));
@@ -344,7 +367,31 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
         Uninstall => "/x",
         Install | Update | Rollback | Reinstall | Repair => "/i",
     };
-    let directory = p.directory()?;
+    let directory = crate::engine::directory(p, opts.dir.as_deref())?;
+    ensure!(
+        p.scope != Scope::Machine || directory == p.directory()?,
+        "Machine packages use a fixed installation directory"
+    );
+    if let Some(path) = installed.as_ref().and_then(|i| i.directory.as_ref()) {
+        ensure!(
+            directory.as_os_str().eq_ignore_ascii_case(path.as_os_str()) || directory == *path,
+            "Maintenance must use the installed directory: {}",
+            path.display()
+        );
+    }
+    if op != Uninstall && !bundle.managed {
+        let parent = directory
+            .ancestors()
+            .find(|d| d.is_dir())
+            .context("no such volume")?;
+        crate::engine::check_requirements(p, parent)?;
+    }
+    if p.steps.iter().any(|s| s.kind == "license") && !matches!(op, Repair | Uninstall) {
+        ensure!(
+            opts.accept_license,
+            "사용권 계약에 동의해야 합니다 (--accept-license)."
+        );
+    }
     if !opts.silent && !prompted {
         ensure!(
             crate::ui::confirm(&format!(
@@ -358,7 +405,54 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
             "cancelled"
         );
     }
-    command.arg(flag).arg(&bundle.path).arg("/norestart");
+    // Windows Installer SecureRepair resolves the original package name
+    // within the current source directory. The EXE extracts its MSI to a
+    // new random name on every run. Never probe a sibling supplied by an
+    // untrusted directory or point MSI at a different package with that name.
+    let source;
+    let locked;
+    let path = if let Some(old) = installed.as_ref().filter(|old| {
+        matches!(op, Repair | Reinstall)
+            && bundle
+                .path
+                .file_name()
+                .is_none_or(|n| !n.eq_ignore_ascii_case(&old.package_name))
+    }) {
+        let filename = relative(&old.package_name, false)?;
+        ensure!(
+            filename.components().count() == 1 && is_msi(&filename),
+            "invalid installed package name"
+        );
+        source = tempfile::tempdir()?;
+        let path = source.path().join(filename);
+        let mut dest = File::create_new(&path)?;
+        std::io::copy(&mut File::open(&bundle.path)?, &mut dest)?;
+        drop(dest);
+        locked = read(&path)?;
+        ensure!(
+            package::digest(&path)? == package::digest(&bundle.path)?,
+            "repair source changed"
+        );
+        &locked.path
+    } else {
+        &bundle.path
+    };
+    command.arg(flag).arg(path).arg("/norestart");
+    if bundle.managed {
+        command.arg("RSI_ENGINE=1");
+    }
+    if opts.accept_license {
+        command.arg("RSI_ACCEPT_LICENSE=1");
+    }
+    if p.scope == Scope::User && bundle.wizard && op != Uninstall {
+        let dir = directory.to_str().context("invalid MSI directory")?;
+        ensure!(!dir.contains('"'), "invalid MSI directory");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.raw_arg(format!(r#"RSIDIR="{}""#, dir.trim_end_matches(['\\', '/'])));
+        }
+    }
     command
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());

@@ -37,7 +37,7 @@ mod desktop {
     use crate::{
         assets,
         engine::{self, Operation},
-        eula, icons, model, package,
+        eula, icons, model, native_msi, package,
         project::{self, SourceProject},
     };
     use anyhow::{Context, bail, ensure};
@@ -58,7 +58,10 @@ mod desktop {
         dpi::{LogicalSize, PhysicalSize},
         event::{Event, WindowEvent},
         event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-        platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+        platform::{
+            run_return::EventLoopExtRunReturn,
+            windows::{IconExtWindows, WindowBuilderExtWindows},
+        },
         window::{Icon, ResizeDirection, WindowBuilder},
     };
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
@@ -249,7 +252,11 @@ mod desktop {
             }
             let signature = &w.bundle.signature;
             let dir = engine::directory(&p, w.options.dir.as_deref())?;
-            let detection = engine::detect_exe(&p, &dir, signature["certificate_sha256"].as_str())?;
+            let detection = if let Some(db) = w.bundle.msi.as_ref().filter(|db| !db.managed) {
+                native_msi::detect(&db.project)?
+            } else {
+                engine::detect_exe(&p, &dir, signature["certificate_sha256"].as_str())?
+            };
             return Ok(
                 json!({"type":"init","mode":"wizard","directory":dir,"project":p,
                 "background_preview":background,"icon_preview":icon,
@@ -271,6 +278,9 @@ mod desktop {
             Ok(data) => {
                 let message = match action {
                     "save" => "프로젝트를 저장했습니다.".into(),
+                    "build" if data["exe"].is_object() && data["msi"].is_object() => {
+                        "서명된 EXE와 MSI를 만들었습니다.".into()
+                    }
                     "build" => format!(
                         "서명된 설치 파일을 만들었습니다. {} · {}",
                         data["output"].as_str().unwrap_or(""),
@@ -353,6 +363,7 @@ mod desktop {
     }
 
     fn author(root: &Path, action: &str, msg: Value) -> Result<Value> {
+        let both = msg["both"] == true;
         let mut src: SourceProject = serde_json::from_value(msg)?;
         eula::normalize(&mut src.project);
         match action {
@@ -361,7 +372,7 @@ mod desktop {
             "build" => {
                 src.validate(Some(root))?;
                 src.save(root)?;
-                return package::build(root, &src, |_| Ok(()));
+                return package::build(root, &src, both, |_| Ok(()));
             }
             _ => bail!("unknown command"),
         }
@@ -373,23 +384,29 @@ mod desktop {
                 .as_str()
                 .context("invalid install directory")?,
         );
-        let mut detected = json!(engine::detect_exe(
-            &w.bundle.source.project,
-            dir,
-            w.bundle.signature["certificate_sha256"].as_str()
-        )?);
+        let mut detected = if let Some(db) = w.bundle.msi.as_ref().filter(|db| !db.managed) {
+            json!(native_msi::detect(&db.project)?)
+        } else {
+            json!(engine::detect_exe(
+                &w.bundle.source.project,
+                dir,
+                w.bundle.signature["certificate_sha256"].as_str()
+            )?)
+        };
         detected["directory"] = json!(dir);
         Ok(detected)
     }
     fn install(
         exe: PathBuf,
+        msi: Option<Arc<native_msi::Verified>>,
         mut options: Options,
         log: Option<PathBuf>,
         msg: Value,
         cancel: &AtomicBool,
         send: &EventLoopProxy<Message>,
     ) -> Result<Value> {
-        let bundle = Bundle::open(&exe)?;
+        let mut bundle = Bundle::open(&exe)?;
+        bundle.msi = msi;
         let dir = PathBuf::from(
             msg["directory"]
                 .as_str()
@@ -407,7 +424,7 @@ mod desktop {
         let mut file = log
             .map(|path| fs::File::options().create(true).append(true).open(path))
             .transpose()?;
-        let result = engine::run(
+        let result = native_msi::run(
             bundle,
             Operation::Install,
             options,
@@ -502,7 +519,7 @@ mod desktop {
         let resizable = theme.is_none_or(|t| t.resizable);
         let html = webview_html()?;
         let home = model::data_home()?;
-        let events = EventLoopBuilder::<Message>::with_user_event().build();
+        let mut events = EventLoopBuilder::<Message>::with_user_event().build();
         let title = if let Some(w) = &wizard {
             let p = &w.bundle.source.project;
             if w.options.language.as_ref().unwrap_or(&p.wizard_language) == "en" {
@@ -562,7 +579,7 @@ mod desktop {
         let mut started = false;
         let mut maximized = false;
         let cancel = Arc::new(AtomicBool::new(false));
-        events.run(move |event, _, flow| {
+        events.run_return(move |event, _, flow| {
             *flow = ControlFlow::Wait;
             let _keep_alive = (&window, &context);
             let reply = |data: &Value| {
@@ -657,10 +674,11 @@ mod desktop {
                             let stop = cancel.clone();
                             let send = worker.clone();
                             let w = wizard.as_ref().unwrap();
+                            let db = w.bundle.msi.clone();
                             let (exe, options, log) =
                                 (w.bundle.exe.clone(), w.options.clone(), w.log.clone());
                             thread::spawn(move || {
-                                let res = install(exe, options, log, msg, &stop, &send);
+                                let res = install(exe, db, options, log, msg, &stop, &send);
                                 let _ = send.send_event(Message::Response(response(&action, res)));
                             });
                         }
@@ -669,7 +687,8 @@ mod desktop {
                 }
                 _ => {}
             }
-        })
+        });
+        Ok(Value::Null)
     }
 
     #[cfg(test)]

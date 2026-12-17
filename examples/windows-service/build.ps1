@@ -16,5 +16,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Service build failed' }
 $payload = Join-Path $PSScriptRoot 'payload'
 New-Item -ItemType Directory -Force -Path $payload | Out-Null
 Copy-Item -LiteralPath (Join-Path $target "$arch\release\rsi-service-example.exe") -Destination $payload
-& $rsi build $PSScriptRoot
+& $rsi build $PSScriptRoot --both
 if ($LASTEXITCODE -ne 0) { throw 'MSI build failed' }

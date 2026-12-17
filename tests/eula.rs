@@ -132,9 +132,9 @@ fn msi_does_not_silently_drop_a_required_agreement() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     cli(root, &["init", "--package-format", "msi"], "")?;
-    let result = cli(root, &["eula", "--standard"], "");
-    assert!(result.unwrap_err().to_string().contains("MSI"));
-    assert_eq!(cli(root, &["eula"], "")?, Value::Null);
+    let step = cli(root, &["eula", "--standard"], "")?;
+    assert_eq!(step["kind"], "license");
+    assert_eq!(cli(root, &["eula"], "")?, step);
     Ok(())
 }
 

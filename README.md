@@ -2,13 +2,13 @@
 
 Windows x64용 설치 파일을 만드는 Rust 도구입니다. `rsi.exe` 하나에 프로젝트 편집기, 명령줄 도구, JavaScript 엔진, 설치 마법사가 들어 있습니다. 제작한 설치 파일은 별도 Node.js 설치 없이 실행됩니다.
 
-단계별 화면·JS·OTA·소스 빌드는 EXE에서 사용하고, 사용자별 또는 모든 사용자 배포·Windows 서비스·드라이버 패키지 배치는 [MSI](docs/msi.md)에서 사용합니다. 드라이버를 장치에 적용하려면 별도 관리자 명령이 필요합니다.
+**0.8.0**부터 Studio는 한 프로젝트로 서명된 EXE와 MSI를 함께 만듭니다. 두 파일을 열면 같은 설치 마법사가 나타나고, 한쪽으로 설치한 앱을 다른 형식으로 복구하거나 업데이트할 수 있습니다. 사용자용은 JS·OTA·소스 빌드를, 모든 사용자용은 Windows 서비스와 드라이버 패키지 배치를 지원합니다. [공통 기능과 범위별 조건](docs/msi.md)을 확인하세요.
 
 ![테마와 단계별 문구를 편집하는 Studio](docs/studio.png)
 
 새 프로젝트는 주황색 페리스 테마로 시작합니다. 사이드바의 너비는 모든 단계에서 창의 38%로 유지됩니다. **디자인 → 전체 테마 → 포스터**를 선택하면 일러스트 옆에 설명과 버튼을 배치할 수 있습니다. [설치 화면과 앱 아이콘](docs/themes.md)에서 크롬리스 창, 배경 이미지, 자동 아이콘 선택과 테마 8종을 살펴보세요.
 
-![창 제목 표시줄을 숨긴 Studio 설치 EXE의 포스터 화면](docs/studio-setup.png)
+![창 제목 표시줄을 숨긴 Studio 설치 마법사의 포스터 화면](docs/studio-setup.png)
 
 **디자인 → 사용권 계약 추가**를 누르면 시작 화면 다음에 [최종 사용자 사용권 계약(EULA)](docs/eula.md)이 들어갑니다. 한국어·영어 기본 문안을 수정하거나 자체 약관을 불러올 수 있습니다. 긴 약관은 끝까지 스크롤해야 동의할 수 있고, 동의하기 전에는 다음 단계로 진행할 수 없습니다.
 
@@ -25,7 +25,7 @@ $rsi = (Resolve-Path .\target\release\rsi.exe).Path
 
 1. `demo\payload\`에 배포할 파일을 넣습니다. 생성된 `README.txt`는 예제 파일입니다.
 2. Studio에서 게시자와 버전을 입력하고, 모듈과 설치 단계를 편집합니다. 왼쪽 목록에서 단계를 끌어 순서를 바꿀 수 있습니다. 테마, 문구, 버튼, 스크립트를 수정한 뒤 미리 보기에서 흐름을 확인합니다.
-3. **검증**으로 구성과 스크립트 구문을 확인하고 **빌드**를 누릅니다. 결과는 `demo\dist\dev.example.notes-1.0.0-setup.exe`입니다. 빌드할 때마다 EXE에 Authenticode 서명을 적용하고 검증합니다.
+3. **검증** 후 **빌드**를 누르면 `demo\dist`에 `dev.example.notes-1.0.0-setup.exe`와 `dev.example.notes-1.0.0-user.msi`가 생성됩니다. CLI에서는 `rsi build .\demo --both`를 사용합니다. 한 형식만 필요하면 Studio의 동시 빌드를 해제하거나 CLI에서 `--both`를 생략합니다.
 
 `rsi.exe`를 더블클릭하면 현재 폴더의 프로젝트를 열거나 `%LOCALAPPDATA%\RSInstaller\Projects\MyApp`에 시작용 프로젝트를 준비합니다. 영어 프로젝트는 `init`에 `--language en`을 추가합니다. 문구는 프로젝트에 저장되므로 언어 설정을 바꿔도 작성한 본문은 그대로 유지됩니다.
 
@@ -35,20 +35,20 @@ $rsi = (Resolve-Path .\target\release\rsi.exe).Path
 & $rsi init .\office --id dev.example.office --name 'Office Tools' --package-format msi --scope machine
 & $rsi studio .\office
 & $rsi plan .\office
-& $rsi build .\office
+& $rsi build .\office --both
 ```
 
 현재 사용자용은 `--scope user`를 사용하세요. [MSI 제작과 서비스 배포](docs/msi.md)에는 지원 범위, 모듈 선택, 버전 변경 및 복구 절차가 있습니다. [제조사 드라이버 패키지](docs/drivers.md)는 INF와 CAT를 검증하고 `rsi driver`로 적용 계획을 확인합니다.
 
-## EXE 모듈 설치 방식
+## 사용자용 EXE와 MSI의 모듈 설치 방식
 
 | 모듈 | 동작 | 예시 |
 | --- | --- | --- |
-| `local` | 작성 시 파일·폴더를 압축해 EXE에 포함 | 필수 실행 파일 |
+| `local` | 제작 시 파일·폴더를 압축해 패키지에 포함 | 필수 실행 파일 |
 | `download` | 선택 시 HTTPS로 받고 SHA-256을 대조한 뒤 파일 또는 ZIP 설치 | 언어 팩, 모델, 선택 자료 |
 | `build` | 소스 ZIP을 검증하고 설치 PC에서 명시한 명령을 실행한 뒤 지정한 결과만 설치 | 네이티브 도구, 호스트별 빌드 |
 
-선택한 모듈의 의존성을 먼저 처리합니다. 다운로드는 해시별로 캐시합니다. `prefetch`로 입력을 준비한 뒤 `--offline`으로 설치할 수 있습니다. **소스 빌드 명령은 현재 사용자의 권한으로 실행됩니다.** 소스, 의존성, 명령을 신뢰할 수 있는 경우에만 동의하세요. [OTA와 소스 빌드 설정](docs/remote.md)에 설정 예제와 제한을 정리했습니다.
+선택한 모듈의 의존성을 먼저 처리합니다. 해시를 검증하고 모듈 준비가 끝나면 일회용 다운로드와 빌드 디렉터리를 삭제합니다. `prefetch`로 입력을 준비한 뒤 `--offline`으로 설치할 수 있습니다. **소스 빌드 명령은 현재 사용자의 권한으로 실행됩니다.** 소스, 의존성, 명령을 신뢰할 수 있는 경우에만 동의하세요. [OTA와 소스 빌드 설정](docs/remote.md)에 설정 예제와 제한을 정리했습니다.
 
 ## CLI로 자동화하기
 
@@ -59,19 +59,21 @@ Studio와 CLI는 `installer.json`과 `hooks.js`를 공유합니다. 다음 예�
 '{"app":{"version":"1.1.0","publisher":"Example"},"theme":{"accent":"#087E69"}}' | & $rsi apply .\demo
 & $rsi validate .\demo
 & $rsi plan .\demo
-$build = & $rsi --json build .\demo | ConvertFrom-Json
+$build = & $rsi --json build .\demo --both | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw '빌드 실패' }
-& $rsi verify $build.output --certificate-sha256 $build.signature.certificate_sha256
+foreach ($file in $build.exe, $build.msi) {
+    & $rsi verify $file.output --certificate-sha256 $file.signature.certificate_sha256
+}
 ```
 
 ## 기존 앱을 다시 설치할 때
 
-**0.3.0**부터 생성한 EXE 또는 `rsi install`로 실행하면 기존 앱과 설치 파일의 버전을 비교합니다. `rsi plan`으로 변경 없이 작업을 미리 확인할 수 있습니다.
+EXE와 MSI를 열거나 `rsi install`로 실행하면 기존 앱과 설치 파일의 버전을 비교합니다. `rsi plan`으로 변경 없이 작업을 미리 확인할 수 있습니다.
 
 | 기존 앱 | 기본 작업 | 처리 방식 |
 | --- | --- | --- |
 | 없음 | 설치 | 선택한 모듈과 기본 설정 설치 |
-| 낮은 버전 | 업데이트 | 기존 설정 유지. EXE는 JS로 설정 변환 가능 |
+| 낮은 버전 | 업데이트 | 기존 설정 유지. 사용자용 공통 엔진은 JS로 설정 변환 가능 |
 | 같은 버전 | 리페어 또는 재설치 | 리페어는 누락 항목만 복원. 재설치는 설정을 남기고 프로그램 파일 교체 |
 | 높은 버전 | 롤백 | 이전 버전을 설치하고 현재 설정 유지. 마이그레이션 전 설정은 복원되지 않으므로 명시적 동의 필요 |
 
@@ -93,10 +95,11 @@ $dir = Join-Path $env:LOCALAPPDATA 'Programs\Notes'
 
 ## 앱에서 자동 업데이트 시작하기
 
-0.4.0부터 Windows 사용자용 EXE는 앱이 내려받아 서명을 검증한 뒤 다음과 같이 실행할 수 있습니다.
+앱에서 업데이트 파일을 내려받아 서명을 검증한 뒤 해당 형식의 명령 하나를 실행합니다.
 
 ```powershell
 .\Notes-2.0.0-setup.exe --autoupdate
+& $rsi install .\Notes-2.0.0-user.msi --autoupdate
 ```
 
 기존 앱과 ID와 서명자가 같고 더 높은 버전일 때 마법사 없이 진행합니다. 새 파일이 준비되면 앱과 보조 프로세스에 종료를 요청합니다. 설정을 이전하고 설치를 완료한 뒤 새 앱을 한 번 실행합니다. **Studio → 프로젝트 → 자동 업데이트**에서 실행 파일과 인수, 공지, 종료 대기 시간을 설정하세요. 공지를 비워 두면 확인 창이 뜨지 않습니다.
@@ -107,7 +110,7 @@ $dir = Join-Path $env:LOCALAPPDATA 'Programs\Notes'
 
 - **자체 서명**은 첫 빌드에서 프로젝트별 키를 `.rs-installer/signing.pfx.dpapi`에 생성하고 Windows 사용자 계정으로 보호합니다. 같은 프로젝트를 다시 빌드하면 키를 재사용합니다. 키 폴더를 공유하지 마세요.
 - **공개 배포**에는 신뢰된 코드 서명 인증서와 타임스탬프를 사용합니다. [서명 설정](docs/signing.md)에 `RSI_SIGN_THUMBPRINT`, `RSI_TIMESTAMP_URL`, `--require-trusted` 사용법이 있습니다. 자체 서명만으로 Windows 신뢰나 SmartScreen 통과가 보장되지는 않습니다.
-- **Studio 자체 설치 파일**은 저장소 루트에서 `.\examples\studio\build.ps1`로 EXE를, `.\examples\studio-msi\build.ps1`로 사용자용 MSI를 만듭니다. [별도 서비스 예제](examples/windows-service/)는 Rust로 작성한 서비스를 모든 사용자용 MSI로 패키징합니다.
+- **Studio 자체 설치 파일**은 저장소 루트에서 `.\examples\studio\build.ps1`로 한 쌍을 만듭니다. `examples\studio-msi`는 이전의 별도 제품 ID를 유지하는 네이티브 예제입니다. [서비스 예제](examples/windows-service/)는 모든 사용자용 EXE와 MSI를 만듭니다.
 - **자동 테스트**는 `cargo test --locked`로 실행합니다. 테스트용 루프백 서버와 임시 키를 사용해 실제 서명, 파일 변조, 오프라인 Cargo 빌드, 설치 충돌, 복구와 제거를 점검합니다. UI 테스트는 Playwright와 Chromium을 준비한 후 `node ui/studio.test.cjs`로 실행합니다.
 
 [프로젝트 형식과 CLI · JavaScript](docs/authoring.md) · [기능 조사와 구현 범위](docs/design.md) · [OTA 설정](docs/remote.md) · [MSI와 서비스](docs/msi.md) · [드라이버](docs/drivers.md) · [서명 운영](docs/signing.md)

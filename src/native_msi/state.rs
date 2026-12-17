@@ -11,6 +11,8 @@ pub(super) struct Installed {
     pub version: String,
     pub modules: Vec<String>,
     pub cached: PathBuf,
+    pub package_name: String,
+    pub directory: Option<PathBuf>,
 }
 
 pub(super) fn describe(project: &Project, installed: Option<&Installed>) -> Result<Detection> {
@@ -36,7 +38,8 @@ pub(super) fn lookup(p: &Project) -> Result<Option<Installed>> {
     use windows_sys::Win32::{
         Foundation::ERROR_NO_MORE_ITEMS,
         System::ApplicationInstallationAndServicing::{
-            INSTALLPROPERTY_ASSIGNMENTTYPE, INSTALLPROPERTY_LOCALPACKAGE,
+            INSTALLPROPERTY_ASSIGNMENTTYPE, INSTALLPROPERTY_INSTALLLOCATION,
+            INSTALLPROPERTY_LOCALPACKAGE, INSTALLPROPERTY_PACKAGENAME,
             INSTALLPROPERTY_VERSIONSTRING, INSTALLSTATE_ABSENT, INSTALLSTATE_DEFAULT,
             INSTALLSTATE_LOCAL, INSTALLSTATE_UNKNOWN, MsiEnumRelatedProductsW, MsiGetProductInfoW,
             MsiQueryFeatureStateW, MsiQueryProductStateW,
@@ -97,6 +100,22 @@ pub(super) fn lookup(p: &Project) -> Result<Option<Installed>> {
         "installed MSI scope mismatch"
     );
     let cached = PathBuf::from(property(INSTALLPROPERTY_LOCALPACKAGE)?);
+    let package_name = property(INSTALLPROPERTY_PACKAGENAME)?;
+    // Older packages did not publish ARPINSTALLLOCATION.
+    let directory = property(INSTALLPROPERTY_INSTALLLOCATION)
+        .ok()
+        .map(PathBuf::from);
+    if let Some(dir) = &directory {
+        use std::path::{Component, Prefix};
+        ensure!(
+            dir.is_absolute()
+                && dir.file_name().is_some()
+                && matches!(dir.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+                && !dir.components().any(|p| p == Component::ParentDir)
+                && !dir.to_string_lossy().contains(['\0', '"']),
+            "Invalid MSI installation location"
+        );
+    }
     let mut modules = Vec::new();
     for module in &p.modules {
         let id = wide(feature(&module.id));
@@ -118,5 +137,7 @@ pub(super) fn lookup(p: &Project) -> Result<Option<Installed>> {
         version,
         modules,
         cached,
+        package_name,
+        directory,
     }))
 }

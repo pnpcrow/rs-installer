@@ -76,7 +76,7 @@ enum Action {
     Schema,
     /// List built-in installer theme presets as a JSON array
     Themes,
-    /// Read or edit the optional EXE license agreement. Returns the step or null.
+    /// Read or edit the optional installer license agreement. Returns the step or null.
     Eula {
         root: PathBuf,
         /// Use the editable template in the project's wizard language
@@ -112,7 +112,20 @@ enum Action {
     /// Check script syntax, files, dependencies and configuration
     Validate { root: PathBuf },
     /// Create and sign the project's EXE or MSI under dist/
-    Build { root: PathBuf },
+    Build {
+        root: PathBuf,
+        /// Sign both formats from the same project and payload
+        #[arg(long)]
+        both: bool,
+    },
+    #[command(hide = true)]
+    MsiUi { package: PathBuf },
+    #[command(hide = true)]
+    MsiApply {
+        package: PathBuf,
+        #[arg(num_args = 7)]
+        args: Vec<String>,
+    },
     /// Inspect one vendor driver. --apply explicitly invokes PnPUtil as administrator
     Driver {
         source: PathBuf,
@@ -248,7 +261,9 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
         ensure!(
             matches!(
                 action,
-                Verify { .. }
+                MsiUi { .. }
+                    | MsiApply { .. }
+                    | Verify { .. }
                     | Plan { .. }
                     | Prefetch { .. }
                     | Install { .. }
@@ -343,9 +358,20 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 "services":src.project.services.len(),"drivers":src.project.drivers.len()}),
             )
         }
-        Build { root } => {
+        MsiUi { ref package } | MsiApply { ref package, .. } => {
+            ensure!(setup, "requires an MSI action");
+            let db = native_msi::read(package)?;
+            verify(&db.signature)?;
+            let bundle = native_msi::open(db, Some(exe))?;
+            if let MsiApply { args, .. } = action {
+                native_msi::apply(bundle, &args, &mut report)
+            } else {
+                ui::wizard(bundle, Options::default(), cli.log)
+            }
+        }
+        Build { root, both } => {
             let src = SourceProject::load(&root)?;
-            package::build(&root, &src, verify)
+            package::build(&root, &src, both, verify)
         }
         Hash { path } => Ok(json!({"sha256":package::digest(&path)?})),
         Verify { package } => {
@@ -355,12 +381,22 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
             {
                 let bundle = native_msi::read(path)?;
                 verify(&bundle.signature)?;
-                return bundle.describe();
+                let info = bundle.describe()?;
+                if bundle.wizard {
+                    let helper = native_msi::open(bundle, None)?;
+                    verify(&helper.signature)?;
+                }
+                return Ok(info);
             }
             let b = open(package)?;
-            Ok(
-                json!({"signature":b.signature,"project":b.source.project,"sha256":package::digest(&b.exe)?}),
-            )
+            let mut info = json!({"signature":b.signature,"project":b.source.project,"sha256":package::digest(&b.exe)?});
+            let inner = native_msi::unwrap_exe(b)?;
+            if let Some(db) = inner.msi {
+                verify(&inner.signature)?;
+                verify(&db.signature)?;
+                info["msi"] = db.describe()?;
+            }
+            Ok(info)
         }
         Plan { .. } | Prefetch { .. } => {
             let fetch = matches!(action, Prefetch { .. });
@@ -369,36 +405,46 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 _ => unreachable!(),
             };
             let mut certificate = None;
-            let p = if let Some(root) = path.as_ref().filter(|p| !setup && p.is_dir()) {
+            let (mut p, managed) = if let Some(root) =
+                path.as_ref().filter(|p| !setup && p.is_dir())
+            {
                 ensure!(
                     !cli.require_trusted && cli.certificate_sha256.is_none(),
                     "signature policy requires a built installer"
                 );
                 let src = SourceProject::load(root)?;
                 src.validate(Some(root))?;
-                src.project
-            } else if let Some(path) = path
-                .as_ref()
-                .filter(|path| !setup && native_msi::is_msi(path))
-            {
-                let bundle = native_msi::read(path)?;
-                verify(&bundle.signature)?;
-                bundle.project
+                let managed = src.managed();
+                (src.project, managed)
+            } else if let Some(path) = path.as_ref().filter(|p| !setup && native_msi::is_msi(p)) {
+                let db = native_msi::read(path)?;
+                verify(&db.signature)?;
+                certificate = db.signature["certificate_sha256"]
+                    .as_str()
+                    .map(str::to_owned);
+                (db.project, db.managed)
             } else {
-                let bundle = open(path)?;
+                let bundle = native_msi::unwrap_exe(open(path)?)?;
                 certificate = bundle.signature["certificate_sha256"]
                     .as_str()
                     .map(str::to_owned);
-                bundle.source.project
+                (
+                    bundle.source.project,
+                    bundle.msi.is_none_or(|db| db.managed),
+                )
             };
             if fetch {
-                ensure!(
-                    p.package_format == model::PackageFormat::Exe,
-                    "MSI embeds its local payload"
-                );
                 engine::prefetch(&p, &opts, &mut report)
             } else {
-                engine::plan(&p, &opts, certificate.as_deref())
+                let format = p.package_format;
+                p.package_format = if managed {
+                    model::PackageFormat::Exe
+                } else {
+                    model::PackageFormat::Msi
+                };
+                let mut plan = engine::plan(&p, &opts, certificate.as_deref())?;
+                plan["package_format"] = json!(format);
+                Ok(plan)
             }
         }
         Install { .. } | Repair { .. } | Uninstall { .. } => {
@@ -408,15 +454,19 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 Uninstall { package, options } => (Operation::Uninstall, package, options),
                 _ => unreachable!(),
             };
-            if let Some(path) = package
+            let bundle = if let Some(path) = package
                 .as_ref()
                 .filter(|path| !setup && native_msi::is_msi(path))
             {
-                let bundle = native_msi::read(path)?;
-                verify(&bundle.signature)?;
-                return native_msi::run(&bundle, op, &opts);
-            }
-            let bundle = open(package)?;
+                let db = native_msi::read(path)?;
+                verify(&db.signature)?;
+                if !db.wizard {
+                    return native_msi::run_legacy(&db, op, &opts);
+                }
+                native_msi::open(db, None)?
+            } else {
+                native_msi::unwrap_exe(open(package)?)?
+            };
             let english = opts
                 .language
                 .as_ref()
@@ -454,7 +504,7 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                     bail!("취소했습니다.");
                 }
             }
-            let result = engine::run(bundle, op, opts.clone(), &mut report)?;
+            let result = native_msi::run(bundle, op, opts.clone(), &mut report)?;
             if !opts.silent && !opts.autoupdate {
                 ui::notice(if english {
                     "Operation completed."
@@ -494,7 +544,10 @@ fn main() {
             && matches!(
                 cli.command,
                 None | Some(
-                    Action::Install { .. } | Action::Repair { .. } | Action::Uninstall { .. }
+                    Action::Install { .. }
+                        | Action::Repair { .. }
+                        | Action::Uninstall { .. }
+                        | Action::MsiUi { .. }
                 )
             );
     let mut log = None;

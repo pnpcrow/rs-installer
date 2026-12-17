@@ -63,6 +63,7 @@ async function run(browser) {
   const last=()=>page.evaluate(()=>messages.at(-1));
   const btn=action=>page.locator(`[data-action="${action}"]`);
   const click=action=>btn(action).click();
+  const closeLog=()=>page.locator('.log-panel [data-action=log]').click();
   const bind=path=>page.locator(`[data-bind="${path}"]`);
   const fresh={installed_version:null,action:'install',choices:['install'],warning:null,modules:['core']};
   const detected=(directory,detection=fresh)=>receive({type:'result',action:'detect',ok:true,data:{...detection,directory}});
@@ -455,10 +456,18 @@ async function run(browser) {
   await page.setViewportSize({width:1376,height:860});
   await init('studio');
   await btn('choose:0').dragTo(btn('choose:1'));
+  assert.match(await btn('build').textContent(),/EXE \+ MSI/);
   await click('build');
+  assert.equal((await last()).both,true);
+  assert.equal('both' in (await last()).project,false);
   assert.equal((await last()).project.steps[0].kind,'components');
-  await receive({type:'result',action:'build',ok:true,message:'완료',data:{signature:{certificate_sha256:'1234'}}});
-  assert.match(await page.locator('#logs').textContent(),/1234/);
+  await receive({type:'result',action:'build',ok:true,message:'완료',data:{
+    exe:{output:'dist/app.exe',signature:{certificate_sha256:'1234',trusted:true},sha256:'123a'},
+    msi:{output:'dist/app.msi',signature:{certificate_sha256:'5678',trusted:false},sha256:'567b'}
+  }});
+  const pairedLog=await page.locator('#logs').textContent();
+  for(const value of ['dist/app.exe · 신뢰된 서명','dist/app.msi · Windows에서 신뢰하지 않는 서명','1234','5678','123a','567b'])
+    assert.ok(pairedLog.includes(value),value);
 
   // Studio keeps its Korean UI and user-authored copy when changing the wizard language.
   await click('tab:project');
@@ -473,7 +482,37 @@ async function run(browser) {
   assert.equal(await page.locator('.wizard h1').textContent(),project.steps[1].title);
   await page.getByRole('button',{name:'Exit preview'}).click();
 
-  // Old projects have no packaging keys. MSI settings must round-trip without overwriting EXE content.
+  // A single-output build is a Studio preference. It must not change the manifest or undo history.
+  const both=page.locator('#build-both');
+  await click('tab:project');
+  assert.equal(await both.isChecked(),true);
+  await both.uncheck();
+  assert.equal(await page.locator('#dirty').textContent(),'');
+  assert.equal(await btn('build').textContent(),'EXE 빌드');
+  assert.equal(await bind('msi_ignore_script').count(),0);
+  await page.keyboard.press('Control+b');
+  assert.equal((await last()).both,false);
+  assert.equal((await last()).project.package_format,'exe');
+  await receive({type:'result',action:'build',ok:true,message:'완료',data:{signature:{certificate_sha256:'abcd'}}});
+  assert.match(await page.locator('#logs').textContent(),/abcd/);
+  await closeLog();
+  await bind('package_format').selectOption('msi');
+  assert.equal(await btn('build').textContent(),'MSI 빌드');
+  assert.equal(await bind('msi_ignore_script').isChecked(),false);
+  assert.equal(await bind('msi_ignore_script').getAttribute('aria-label'),'MSI에서 JavaScript 훅 제외');
+  await click('build');
+  assert.equal((await last()).both,false);
+  assert.equal((await last()).project.package_format,'msi');
+  await receive({type:'result',action:'build',ok:true});
+  await closeLog();
+  await both.check();
+  assert.match(await bind('msi_ignore_script').getAttribute('aria-label'),/EXE와 MSI 모두/);
+  await bind('msi_ignore_script').check();
+  await click('tab:script');
+  assert.match(await page.locator('.editor .heading small').textContent(),/EXE \+ MSI 빌드에서 제외/);
+  assert.equal(await code.inputValue(),script.replace(/\r\n?/g,'\n'));
+
+  // Old projects have no packaging keys. Scope is independent of the output format.
   const legacy=structuredClone(project);
   legacy.theme=structuredClone(catalog[1].theme);
   delete legacy.theme.welcome_art;
@@ -486,13 +525,16 @@ async function run(browser) {
   assert.equal(await bind('settings.files').inputValue(),'');
   assert.equal(await bind('autoupdate.timeout_secs').inputValue(),'15');
   assert.equal(await bind('autoupdate.force_close').isChecked(),false);
-  assert.equal(await bind('scope').isDisabled(),true);
+  assert.equal(await bind('scope').isDisabled(),false);
+  assert.equal(await bind('msi_ignore_script').isChecked(),false);
   assert.equal(await btn('insert:services').isDisabled(),true);
   await bind('package_format').selectOption('msi');
   assert.equal(await bind('scope').inputValue(),'user');
   assert.equal(await btn('insert:drivers').isDisabled(),true);
   assert.match(await page.locator('#system').textContent(),/HKCU/);
   await bind('scope').selectOption('machine');
+  assert.equal(await bind('autoupdate.executable').count(),0);
+  assert.match(await page.locator('#autoupdate').textContent(),/현재 사용자/);
   await bind('msi_ignore_script').check();
   assert.match(await page.locator('#system').textContent(),/HKLM/);
   assert.match(await bind('app.install_dir').getAttribute('aria-label'),/%ProgramFiles%/);
@@ -527,13 +569,23 @@ async function run(browser) {
   await click('section:drivers');
   assert.ok(await page.locator('.project-sheet').evaluate(el=>el.scrollWidth<=el.clientWidth));
   await screenshot('msi-driver');
-  await page.keyboard.press('F5');
+  assert.ok(await page.locator('.topbar').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await click('summary');
   assert.match(await page.locator('#prompt').innerText(),/StudioWorker/);
-  assert.equal(await page.locator('#wizard').count(),0);
   await accept.click();
+  await page.locator('#prompt').waitFor({state:'detached'});
+  await page.keyboard.press('F5');
+  assert.equal(await page.locator('#wizard').count(),1);
+  await click('next');
+  await click('next');
+  assert.equal(await page.locator('#location').isEditable(),false);
+  assert.equal(await page.locator('#location').inputValue(),'%ProgramFiles%\\My App');
+  assert.equal(await btn('browse').count(),0);
+  await page.keyboard.press('Escape');
   await click('build');
   const msi=await last();
   assert.equal(msi.action,'build');
+  assert.equal(msi.both,true);
   assert.equal(msi.project.package_format,'msi');
   assert.equal(msi.project.scope,'machine');
   assert.equal(msi.project.msi_ignore_script,true);
@@ -549,7 +601,17 @@ async function run(browser) {
   }]);
   await receive({type:'result',action:'build',ok:true,message:'빌드 완료'});
   await init('studio',{project:msi.project});
+  await click('tab:project');
   assert.equal(await bind('services.0.path').inputValue(),'bin/worker.exe');
+  await bind('package_format').selectOption('exe');
+  assert.equal(await bind('scope').inputValue(),'machine');
+  assert.equal(await btn('insert:services').isDisabled(),false);
+  assert.equal(await btn('insert:drivers').isDisabled(),false);
+  assert.equal(await bind('drivers.0.id').inputValue(),'device');
+  await click('validate');
+  assert.deepEqual((await last()).project,{...msi.project,package_format:'exe'});
+  await receive({type:'result',action:'validate',ok:true});
+  await closeLog();
   await bind('scope').selectOption('user');
   await accept.click();
   assert.equal(await bind('scope').inputValue(),'machine');
@@ -558,12 +620,11 @@ async function run(browser) {
   await click('undo');
   assert.equal(await bind('drivers.0.inf').inputValue(),'drivers/device.inf');
   await click('redo');
-  await bind('package_format').selectOption('exe');
+  await bind('scope').selectOption('user');
   assert.equal(await bind('scope').inputValue(),'user');
   await page.setViewportSize({width:1376,height:860});
 
-  // setup.exe --autoupdate is configured at authoring time. MSI preserves the
-  // signed options in the project without offering to run them during setup.
+  // Only per-user installs can stop and relaunch the app. Both formats use the same options.
   const auto=structuredClone(legacy);
   auto.app.id='dev.example.notes';
   auto.app.name=auto.app.install_dir='Notes';
@@ -615,8 +676,9 @@ async function run(browser) {
   await init('studio',{project:savedAuto,root:'C:\\Projects\\Notes'});
   await click('tab:project');
   await bind('package_format').selectOption('msi');
-  assert.match(await page.locator('#msi-issues').innerText(),/자동 업데이트/);
-  for(const key of Object.keys(settings)) assert.equal(await autoField(key).isDisabled(),true);
+  assert.equal(await page.locator('#package-issues .warning').count(),0);
+  assert.deepEqual(await page.locator('#autoupdate code').allTextContents(),['setup.exe --autoupdate','rsi install setup.msi --autoupdate']);
+  for(const key of Object.keys(settings)) assert.equal(await autoField(key).isDisabled(),false);
   await page.setViewportSize({width:1024,height:650});
   await click('section:autoupdate');
   assert.ok(await page.locator('.project-sheet').evaluate(el=>el.scrollWidth<=el.clientWidth));
@@ -624,6 +686,15 @@ async function run(browser) {
   await click('validate');
   assert.deepEqual((await last()).project.autoupdate,settings);
   await receive({type:'result',action:'validate',ok:true});
+  await bind('scope').selectOption('machine');
+  assert.equal(await autoField('notice').count(),0);
+  assert.match(await page.locator('#package-issues').innerText(),/자동 업데이트/);
+  await closeLog();
+  await click('reset-autoupdate');
+  assert.equal(await btn('reset-autoupdate').count(),0);
+  await click('undo');
+  assert.equal(await btn('reset-autoupdate').count(),1);
+  await bind('scope').selectOption('user');
   await bind('package_format').selectOption('exe');
   assert.equal(await autoField('notice').inputValue(),settings.notice);
   assert.equal(await autoField('args').inputValue(),settings.args.join('\n'));
@@ -637,25 +708,53 @@ async function run(browser) {
   await receive({type:'result',action:'build',ok:true});
   await page.setViewportSize({width:1376,height:860});
 
-  // Explain unsupported EXE-only options without removing any user-authored data.
-  const incompatible=structuredClone(draft.project);
-  incompatible.requirements.tools=['cargo'];
-  await init('studio',{project:incompatible});
+  // MSI shares per-user module sources, steps, scripts, requirements, and interactive preview.
+  const shared=structuredClone(draft.project);
+  shared.requirements.tools=['cargo'];
+  await init('studio',{project:shared,script:draft.script});
   await click('tab:project');
   await bind('package_format').selectOption('msi');
-  assert.match(await page.locator('#msi-issues').innerText(),/제품 ID/);
+  assert.match(await page.locator('#package-issues').innerText(),/제품 ID/);
   await bind('app.id').fill('dev.example.studio');
-  assert.doesNotMatch(await page.locator('#msi-issues').innerText(),/제품 ID/);
-  assert.equal(await page.locator('#msi-issues .warning').count(),3);
-  await bind('requirements.tools').fill('');
-  assert.equal(await page.locator('#msi-issues .warning').count(),2);
+  assert.equal(await page.locator('#package-issues .warning').count(),0);
+  await bind('scope').selectOption('machine');
+  assert.match(await page.locator('#package-issues').textContent(),/소스 빌드/);
+  await bind('scope').selectOption('user');
   await click('tab:modules');
-  assert.equal(await bind('modules.0.kind').isDisabled(),true);
+  assert.equal(await bind('modules.0.kind').isDisabled(),false);
   await click('choose:1');
   assert.equal(await bind('modules.1.kind').inputValue(),'build');
+  await click('add-module');
+  await bind('modules.2.kind').selectOption('download');
+  await bind('modules.2.url').fill('https://example.invalid/extra.zip');
+  await click('tab:script');
+  assert.equal(await code.inputValue(),draft.script);
+  assert.equal(await page.locator('.editor .heading small').innerText(),'JavaScript');
+  await click('tab:design');
+  await click('preview');
+  await click('next');
+  assert.equal(await btn('next').isDisabled(),true);
+  await click('agree-license');
+  await click('next');
+  await click('next');
+  await page.locator('#location').fill('D:\\Custom');
+  await click('next');
+  assert.match(await page.locator('.review').innerText(),/D:\\Custom/);
+  assert.equal(await btn('next').isDisabled(),true);
+  await click('agree-build');
+  assert.equal(await btn('next').isDisabled(),false);
+  await page.keyboard.press('Escape');
   await click('save');
-  assert.deepEqual((await last()).project.steps,incompatible.steps);
-  assert.deepEqual((await last()).project.modules,incompatible.modules);
+  assert.deepEqual((await last()).project.steps,shared.steps);
+  assert.deepEqual((await last()).project.modules.slice(0,2),shared.modules);
+  assert.equal((await last()).project.modules[2].kind,'download');
+  assert.deepEqual((await last()).project.requirements,shared.requirements);
+  assert.equal((await last()).script,draft.script);
+  assert.equal('both' in await last(),false);
+  await receive({type:'result',action:'save',ok:true});
+  await init('studio',{project:{...project,package_format:'msi'}});
+  await click('enable-eula');
+  assert.equal(await bind('steps.1.body').inputValue(),eula_templates.ko);
 
   const english=structuredClone(project);
   english.wizard_language='en';
@@ -709,6 +808,29 @@ async function run(browser) {
   const newer={installed_version:'2.0.0',action:'rollback',choices:['rollback'],modules:['core','extra'],warning:'Back up first.'};
   const mode=value=>page.locator(`input[name="mode"][value="${value}"]`);
   const advance=async count=>{while(count--) await click('next')};
+  // The installer uses a fixed destination in both machine-scope formats, even in maintenance.
+  for(const package_format of ['exe','msi']) {
+    const machine={...maintenance,package_format,scope:'machine'};
+    const directory='C:\\Program Files\\My App';
+    await init('wizard',{project:machine,detection:older,directory});
+    assert.equal(await btn('browse').count(),0);
+    await advance(3);
+    assert.match(await page.locator('#detection').textContent(),/모든 사용자/);
+    assert.equal(await page.locator('.wizard h1').textContent(),'설치 위치');
+    assert.equal(await page.locator('#location').isEditable(),false);
+    assert.equal(await btn('browse').count(),0);
+    await receive({type:'result',action:'browse',ok:true,data:'D:\\Other'});
+    assert.equal(await page.locator('#location').inputValue(),directory);
+    if(package_format==='msi') await screenshot('machine-folder');
+    await advance(2);
+    assert.equal((await last()).directory,directory);
+  }
+  const customFolder=structuredClone(msi.project);
+  Object.assign(customFolder.steps[2],{title:'공용 폴더',body:'모든 계정이 이 폴더를 공유합니다.'});
+  await init('wizard',{project:customFolder,detection:fresh});
+  await advance(2);
+  assert.equal(await page.locator('.wizard h1').textContent(),customFolder.steps[2].title);
+  assert.equal(await page.locator('.wizard section p').textContent(),customFolder.steps[2].body);
   await init('wizard',{project:maintenance,detection:same,requested_modules:['core']});
   assert.equal(await mode('repair').isChecked(),true);
   await screenshot('repair');

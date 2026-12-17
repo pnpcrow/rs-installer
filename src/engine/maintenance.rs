@@ -18,7 +18,7 @@ pub struct Detection {
     pub choices: Vec<Operation>,
     pub warning: Option<String>,
     pub modules: Vec<String>,
-    /// File inventory is available for EXE repair only. MSI performs native costing.
+    /// Native MSI performs costing instead of using the shared receipt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_files: Option<usize>,
     pub repair_modules: Vec<String>,
@@ -123,18 +123,24 @@ pub fn select_operation(
 }
 
 pub fn directory(p: &Project, requested: Option<&Path>) -> Result<PathBuf> {
-    if p.package_format == model::PackageFormat::Msi {
-        return p.directory();
-    }
     let path = if let Some(dir) = requested {
         std::path::absolute(dir)?
-    } else if let Some(dir) = integration::installed_location(&p.app.id)? {
+    } else if p.scope == model::Scope::User
+        && p.package_format == model::PackageFormat::Exe
+        && let Some(dir) = integration::installed_location(&p.app.id)?
+    {
+        dir
+    } else if cfg!(windows)
+        && let Some(dir) = crate::native_msi::installed_directory(p)?
+    {
         dir
     } else {
         p.directory()?
     };
     check_path(&path)?;
-    Ok(path)
+    // MSI Directory properties end with a separator. Use the same lock key
+    // and maintenance path when a caller supplies the path without it.
+    Ok(path.components().collect())
 }
 
 fn check_path(dir: &Path) -> Result<()> {

@@ -6,7 +6,9 @@ Windows Installer의 [ServiceInstall 테이블](https://learn.microsoft.com/en-u
 
 ## 프로젝트 구성
 
-`installer.json`의 설정 예시입니다. SHA-256 값은 제조사에서 받은 실제 CAT 파일의 전체 해시로 교체하세요.
+EXE와 MSI 모두 **모든 사용자**(`scope: "machine"`) 범위에서 드라이버 패키지를 배포합니다. Studio에서 **프로젝트 → 패키지 형식 → 설치 범위**를 변경하고 **PnP 드라이버 → 드라이버 추가**를 선택하세요. 두 형식 모두 Windows Installer가 파일을 관리합니다.
+
+아래 `installer.json` 예시의 `package_format`은 기본 출력 형식입니다. `exe`로 설정해도 됩니다. SHA-256 값은 제조사에서 받은 실제 CAT 파일의 전체 해시로 교체하세요.
 
 ```json
 {
@@ -24,26 +26,27 @@ Windows Installer의 [ServiceInstall 테이블](https://learn.microsoft.com/en-u
 }
 ```
 
-- 제조사가 배포한 INF, CAT, SYS, DLL 및 필요한 하위 폴더를 전용 폴더에 함께 넣습니다. 예시에서는 `vendor/sensor` 전체가 MSI에 포함되어 설치 폴더의 `Drivers/sensor`에 배치됩니다. 테스트 파일이나 비밀값을 이 폴더에 두지 마세요.
+- 제조사가 배포한 INF, CAT, SYS, DLL 및 필요한 하위 폴더를 전용 폴더에 함께 넣습니다. 예시에서는 `vendor/sensor` 전체가 패키지에 포함되어 설치 폴더의 `Drivers/sensor`에 배치됩니다. 테스트 파일이나 비밀값을 이 폴더에 두지 마세요.
 - INF와 CAT는 같은 폴더에 있어야 합니다. Windows가 현재 플랫폼에서 선택하는 카탈로그를 지정합니다. 프로젝트 최상위, `dist`, 절대 경로, 상위 경로, 정션과 심볼릭 링크를 사용할 수 없습니다.
-- `rsi hash .\MyProject\vendor\sensor\device.cat`으로 해시를 계산하고 신뢰할 수 있는 제조사 자료와 대조합니다. 새 드라이버 버전을 배포할 때는 폴더를 새 패키지로 교체하고 해시와 앱 버전을 갱신한 뒤 MSI를 다시 빌드하세요.
+- `rsi hash .\MyProject\vendor\sensor\device.cat`으로 해시를 계산하고 신뢰할 수 있는 제조사 자료와 대조합니다. 새 드라이버 버전을 배포할 때는 폴더를 새 패키지로 교체하고 해시와 앱 버전을 갱신한 뒤 `rsi build .\MyProject --both`로 두 설치 파일을 다시 빌드하세요.
 
 ## 검토와 적용
 
-앱 설치와 [Windows 드라이버 저장소에 패키지 추가](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/driver-store)는 별개 작업입니다. MSI 설치는 파일을 배포합니다. 장치 변경은 관리자가 특정 드라이버 ID를 지정해 별도로 승인합니다.
+앱 설치와 [Windows 드라이버 저장소에 패키지 추가](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/driver-store)는 별개 작업입니다. 설치 마법사는 드라이버 파일을 배포합니다. 장치 변경은 관리자가 특정 드라이버 ID를 지정해 별도로 승인합니다.
 
 ```powershell
 # 제작 PC에서 패키지 한 개의 검증 결과와 실행 계획 확인
 rsi driver .\MyProject sensor
 
-# 대상 PC에서 설치한 버전의 MSI로 같은 드라이버 확인
-rsi driver .\MyApp.msi sensor --require-trusted
+# 대상 PC에서 설치된 버전과 일치하는 EXE 또는 MSI 중 하나 선택
+$setup = '.\MyApp-setup.exe'  # 또는 '.\MyApp.msi'
+rsi driver $setup sensor --require-trusted
 
 # 계획과 서명자를 확인하고 관리자 권한의 세션에서 실행
-rsi driver .\MyApp.msi sensor --require-trusted --apply
+rsi driver $setup sensor --require-trusted --apply
 ```
 
-`--require-trusted`는 MSI 서명의 Windows 신뢰 체인을 검사합니다. 자체 서명 MSI로 시험한다면 신뢰된 경로로 받은 배포 인증서 지문을 `--certificate-sha256`으로 지정할 수 있습니다. 드라이버 카탈로그는 두 경우 모두 Windows에서 신뢰해야 합니다. 프로젝트 폴더를 입력하면 프로젝트 자체에는 MSI 서명 검사가 적용되지 않습니다. 관리자 권한으로 사용할 때는 출처를 확인하고 일반 사용자가 변경할 수 없는 경로를 선택하세요.
+`--require-trusted`는 지정한 EXE 또는 MSI 서명의 Windows 신뢰 체인을 검사합니다. 자체 서명 설치 파일로 시험한다면 신뢰된 경로로 받은 배포 인증서 지문을 `--certificate-sha256`으로 지정할 수 있습니다. 드라이버 카탈로그는 두 경우 모두 Windows에서 신뢰해야 합니다. 프로젝트 폴더를 입력하면 프로젝트 자체에는 설치 파일 서명 검사가 적용되지 않습니다. 관리자 권한으로 사용할 때는 출처를 확인하고 일반 사용자가 변경할 수 없는 경로를 선택하세요.
 
 `--apply`를 생략하면 `applied: false`와 함께 서명자, 카탈로그 해시, 실행 파일과 인수, 현재 권한 상태를 JSON으로 출력합니다. `--apply`가 있어도 일반 권한 세션에서는 중단하며 권한 상승 창을 띄우지 않습니다. 한 번에 INF 한 개만 처리합니다.
 
@@ -58,4 +61,4 @@ rsi driver .\MyApp.msi sensor --require-trusted --apply
 
 [PnPUtil 종료 코드](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-return-values) 0은 성공입니다. 3010은 성공했지만 재부팅이 필요해 JSON의 `reboot_required`가 `true`가 됩니다. 도구가 재부팅을 실행하지 않습니다. 259는 장치가 일치하지 않거나 더 나은 드라이버가 이미 설치된 경우입니다. 이 경우 도구가 실패를 보고하더라도 저장소에는 패키지가 남을 수 있습니다. `%windir%\inf\setupapi.dev.log`와 `pnputil /enum-drivers`를 확인하세요.
 
-여러 장치와 앱이 패키지를 공유할 수 있으므로 MSI 제거와 롤백은 드라이버 저장소에서 패키지를 삭제하지 않습니다. 드라이버 제거는 관리자가 장치와 설치된 OEM INF의 관계를 확인한 뒤 Windows의 장치 관리 절차에 따라 별도로 수행합니다.
+여러 장치와 앱이 패키지를 공유할 수 있으므로 앱 제거와 이전 버전으로의 롤백은 드라이버 저장소에서 패키지를 삭제하지 않습니다. 드라이버 제거는 관리자가 장치와 설치된 OEM INF의 관계를 확인한 뒤 Windows의 장치 관리 절차에 따라 별도로 수행합니다.

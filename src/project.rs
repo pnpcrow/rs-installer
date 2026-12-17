@@ -302,6 +302,22 @@ mod tests {
     }
 
     #[test]
+    fn legacy_wizards_resize_unless_explicitly_fixed() -> Result<()> {
+        let mut data: Value = serde_json::from_str(TEMPLATE)?;
+        data["theme"].as_object_mut().unwrap().remove("resizable");
+        let legacy: Project = serde_json::from_value(data.clone())?;
+        assert!(legacy.theme.resizable);
+        data["theme"]["resizable"] = json!(false);
+        let fixed: Project = serde_json::from_value(data.clone())?;
+        fixed.validate()?;
+        assert!(!fixed.theme.resizable);
+        assert_eq!(json!(fixed)["theme"]["resizable"], false);
+        data["theme"]["resizable"] = json!("false");
+        assert!(serde_json::from_value::<Project>(data).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn legacy_themes_keep_the_package_illustration() -> Result<()> {
         let mut old: Value = serde_json::from_str(TEMPLATE)?;
         old["theme"].as_object_mut().unwrap().remove("welcome_art");

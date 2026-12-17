@@ -46,6 +46,7 @@ const paths = {
   fit:'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6M7 8h10v8H7z',
   terminal:'M4 5l7 7-7 7m9 0h7', alert:'M12 3 2 21h20zM12 9v4m0 4v.1',
   screen:'M2 4h20v13H2zM12 17v4m-5 0h10',
+  maximize:'M5 5h14v14H5z',
   theme:'M12 2C7 2 2 6 2 12s5 10 10 10c5 0-1-7 4-7 3 0 6 0 6-4s-4-9-10-9ZM6 12h.5M9 7h.5m5.5 0h.5M18 11h.5',
   info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5m0-9v.1',
   grip:'M9 5h.1M15 5h.1M9 12h.1M15 12h.1M9 19h.1M15 19h.1',
@@ -332,9 +333,11 @@ function windowControls() {
   const inPreview=host.mode==='studio';
   return `<div class="window-tools">
     <div class="drag-region" aria-hidden="true"></div>
-    ${button('window-minimize','minus','',en?'Minimize':'최소화','',inPreview)}
-    ${button('window-maximize','screen','',en?'Maximize or restore':'최대화 또는 복원','',inPreview)}
-    ${button('window-close','close','',en?'Close':'닫기')}
+    <div class="window-actions" role="group" aria-label="${en?'Window controls':'창 제어'}">
+      ${button('window-minimize','minus','',en?'Minimize':'최소화','',inPreview)}
+      ${project.theme.resizable?button('window-maximize','maximize','',en?'Maximize or restore':'최대화 또는 복원','',inPreview):''}
+      ${button('window-close','close','',en?'Close':'닫기')}
+    </div>
   </div>`;
 }
 function wizard(index) {
@@ -501,7 +504,7 @@ function wizardAction(key, arg, el) {
   switch(key) {
     case 'window-close':return closeWindow();
     case 'window-minimize':case 'window-maximize':
-      if(host.mode==='wizard' && project.theme.chromeless) send(key);
+      if(host.mode==='wizard' && project.theme.chromeless && (key==='window-minimize'||project.theme.resizable)) send(key);
       return;
     case 'mode':
       if(!wiz.detection?.choices.includes(el.value)) return;
@@ -637,7 +640,8 @@ function previewFrame(index,id) {
   const chrome=project.theme.chromeless;
   return `<div class="preview-frame${chrome?' borderless':''}">
     ${chrome?'':`<div class="window-caption">${appIcon(16)}
-      <span>${h(project.app.name)} ${language()==='en'?'Setup':'설치'}</span><div class="spacer"></div>${icon('minus',14)}${icon('close',14)}</div>`}
+      <span>${h(project.app.name)} ${language()==='en'?'Setup':'설치'}</span><div class="spacer"></div>
+      <div class="caption-actions${project.theme.resizable?'':' fixed'}" aria-hidden="true">${icon('minus',14)}${icon('maximize',14)}${icon('close',14)}</div></div>`}
     <div id="${id}" ${id==='canvas-view'?'inert':''}>${wizard(index)}</div>
   </div>`;
 }
@@ -763,6 +767,7 @@ function inspector() {
       <div class="layouts" role="group" aria-label="화면 배치">${Object.entries(layouts).map(([key,name])=>
         `<button data-action="layout:${key}" aria-pressed="${style.layout===key}" class="${style.layout===key?'selected':''}"><i class="sample-${key}"></i>${name}</button>`).join('')}</div>
       ${field('theme.chromeless','창 테두리와 제목 표시줄 숨기기','bool')}
+      ${field('theme.resizable','창 크기 조절 및 최대화 허용','bool')}
       ${backdropSettings(style)}
       <div class="colors">${field('theme.accent','강조색','color')+field('theme.sidebar','배너','color')
         +field('theme.background','배경','color')+field('theme.foreground','본문','color')}</div>
@@ -1356,7 +1361,9 @@ function studioAction(key,arg,idx) {
 document.addEventListener('mousedown',e=>{
   if(host?.mode==='wizard' && project.theme.chromeless && e.button===0 && e.target.closest('.drag-region')){
     e.preventDefault();
-    send(e.detail===2?'window-maximize':'window-drag');
+    if(e.detail===2) {
+      if(project.theme.resizable) send('window-maximize');
+    } else send('window-drag');
   }
 });
 document.addEventListener('click',e=>{
@@ -1433,7 +1440,7 @@ document.addEventListener('input',e=>{
     });
   }
   remember(path);
-  if(path==='theme.backdrop'||path==='theme.chromeless') {
+  if(path==='theme.backdrop'||path==='theme.chromeless'||path==='theme.resizable') {
     render();
     $(`[data-bind="${path}"]`)?.focus({preventScroll:true});
     return;
@@ -1451,6 +1458,10 @@ document.addEventListener('change',e=>{
   }
 });
 document.addEventListener('keydown',e=>{
+  if(host?.mode==='wizard' && !project.theme.resizable && (e.key==='F11'||(e.altKey && e.key==='Enter'))) {
+    e.preventDefault();
+    return;
+  }
   // A WebView reload loses edits and interrupts the one-time native IPC handshake.
   if(e.key==='F5'||(e.ctrlKey && e.key.toLowerCase()==='r')) e.preventDefault();
   if(!host || $('#prompt') || e.isComposing) return;
@@ -1513,7 +1524,7 @@ window.receive = data => {
     host=data;
     project=data.project;
     project.icon??='';
-    project.theme={chromeless:false,backdrop:'none',background_image:'',image_fit:'contain',
+    project.theme={chromeless:false,resizable:true,backdrop:'none',background_image:'',image_fit:'contain',
       image_position:'auto',content_position:'right',...project.theme};
     assetCache.clear();
     assetRevision++;

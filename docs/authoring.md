@@ -17,6 +17,7 @@
 | `icon` | 설치 프로젝트 안의 ICO 또는 PNG 경로. 생략하거나 빈 문자열이면 [앱 EXE에서 자동 선택](themes.md) |
 | `theme` | `accent`, `background`, `foreground`, `sidebar`는 #RRGGBB, `layout`은 `sidebar`·`top`·`minimal`·`poster`, `radius`는 0–40, `font`는 설치 PC의 글꼴 |
 | `theme.chromeless` | EXE의 기본 창 테두리와 제목 표시줄을 숨기려면 `true`. 기본값은 `false` |
+| `theme.resizable` | EXE 설치 창의 크기 조절과 최대화를 허용하는 기본값은 `true`. `false`로 지정하면 820×540 논리 픽셀로 고정하고 전체 화면 전환도 제한 |
 | `theme.backdrop` | 전체 단계에 적용할 배경. 기본값 `none`, 내장 그림 `ferris`, 사용자 파일 `image`. 파일은 `theme.background_image`에 프로젝트 상대 경로로 지정 |
 | `theme.image_fit`, `theme.image_position` | 크기는 `contain`(맞추기) 또는 `cover`(채우기). 위치는 `auto`, `left`, `center`, `right` |
 | `theme.content_position` | 포스터 본문과 버튼을 `left` 또는 `right`(기본값)에 배치 |

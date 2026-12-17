@@ -25,6 +25,7 @@
     "welcome_art": "ferris",
     "layout": "sidebar",
     "chromeless": false,
+    "resizable": true,
     "backdrop": "none",
     "background_image": "",
     "image_fit": "contain",

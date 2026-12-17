@@ -20,6 +20,17 @@ Studio 설치 EXE에 적용된 포스터 예시입니다. 단계가 바뀌어도
 
 **시작 일러스트**는 첫 화면에만 적용됩니다. **배경 이미지**를 쓰거나 포스터를 선택하면 시작 일러스트를 따로 그리지 않습니다. 사이드바, 상단, 미니멀 레이아웃으로 돌아가 배경 이미지를 **없음**으로 바꾸면 시작 일러스트를 다시 선택할 수 있습니다.
 
+## 설치 창 크기 고정하기
+
+**디자인 → 전체 테마 → 창 크기 조절 및 최대화 허용**을 끄고 저장한 뒤 EXE를 다시 빌드합니다. Windows 기본 창과 크롬리스 창 모두 설치 화면이 820×540 논리 픽셀로 유지됩니다. 실제 표시 크기는 Windows 배율에 따라 달라집니다.
+
+| 설정 | 크롬리스 창 오른쪽 위 | 가능한 동작 |
+| --- | --- | --- |
+| 켜기 · 기본값 | ![최소화, 최대화, 닫기](controls-resizable.png) | 이동, 크기 조절, 최소화, 최대화, 복원, 닫기 |
+| 끄기 · 크기 고정 | ![최소화, 닫기](controls-fixed.png) | 이동, 최소화, 복원, 닫기 |
+
+고정한 창에서는 제목 표시줄을 두 번 클릭해도 최대화되지 않습니다. F11과 Alt+Enter로 전체 화면에 진입하는 동작도 차단합니다. 기존 프로젝트에 `theme.resizable`이 없으면 크기 조절이 허용됩니다. 이 설정은 Studio 편집 창과 Windows Installer의 MSI 화면에는 영향을 주지 않습니다.
+
 ## 앱 아이콘 선택하기
 
 **프로젝트 → 제품 정보 → 앱 아이콘**에서 **PNG 또는 ICO 선택**을 누릅니다. 입력 한도는 8 MiB입니다. PNG는 한 변이 4,096픽셀 이하여야 하며 비율을 유지하면서 16~256픽셀의 일곱 크기로 변환합니다. 배경과 아이콘 모두 프로젝트 밖의 파일을 고르면 Studio가 `assets/`에 복사합니다. 선택을 해제해도 원본이나 복사본은 삭제하지 않습니다.
@@ -73,11 +84,14 @@ rsi init .\Notes --id com.example.notes --name Notes --theme cobalt
 # 페리스 그림을 왼쪽에 배치하고 기본 창 테두리 숨기기
 '{"theme":{"layout":"poster","chromeless":true,"backdrop":"ferris","image_fit":"contain","image_position":"auto","content_position":"right","background":"#FFFBF7"}}' | rsi apply .\Notes
 
+# 설치 창의 크기를 고정하고 최대화와 전체 화면 전환 제한
+'{"theme":{"resizable":false}}' | rsi apply .\Notes
+
 # 프로젝트에 준비해 둔 배경과 아이콘 사용
 '{"icon":"assets/notes.ico","theme":{"backdrop":"image","background_image":"assets/splash.webp"}}' | rsi apply .\Notes
 
 # 자동 아이콘과 기본 사이드바로 복귀
-'{"icon":"","theme":{"layout":"sidebar","backdrop":"none","chromeless":false}}' | rsi apply .\Notes
+'{"icon":"","theme":{"layout":"sidebar","backdrop":"none","chromeless":false,"resizable":true}}' | rsi apply .\Notes
 
 # 템플릿의 전체 테마 설정을 복사
 $mint = (rsi themes | ConvertFrom-Json) | Where-Object { $_.id -eq 'mint' }

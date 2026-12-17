@@ -449,12 +449,51 @@ mod desktop {
         Ok(html)
     }
 
+    /// Windows accepts direct system commands even when the size and maximize
+    /// controls are disabled. Filter them on the fixed wizard's HWND only.
+    fn lock_frame(window: &tao::window::Window) -> Result<()> {
+        use tao::platform::windows::WindowExtWindows;
+        use windows::Win32::{
+            Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+            UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SC_MAXIMIZE, SC_SIZE, WM_NCDESTROY, WM_SYSCOMMAND,
+        };
+
+        unsafe extern "system" fn filter(
+            hwnd: HWND,
+            msg: u32,
+            wp: WPARAM,
+            lp: LPARAM,
+            id: usize,
+            _: usize,
+        ) -> LRESULT {
+            // Windows reserves the low four bits of WM_SYSCOMMAND.
+            if msg == WM_SYSCOMMAND && matches!(wp.0 as u32 & 0xfff0, SC_SIZE | SC_MAXIMIZE) {
+                return LRESULT(0);
+            }
+            // SAFETY: the OS supplied this live HWND and callback ID. Forward
+            // every other message unchanged to the rest of the window chain.
+            unsafe {
+                if msg == WM_NCDESTROY {
+                    let _ = RemoveWindowSubclass(hwnd, Some(filter), id);
+                }
+                DefSubclassProc(hwnd, msg, wp, lp)
+            }
+        }
+        // SAFETY: called on the owning thread with no borrowed callback data.
+        unsafe { SetWindowSubclass(HWND(window.hwnd() as _), Some(filter), 1, 0) }
+            .ok()
+            .context("Cannot lock installer window size")
+    }
+
     fn launch(mut root: PathBuf, mut wizard: Option<Wizard>) -> Result<Value> {
         let initial = init(&root, wizard.as_mut())?;
         let studio = wizard.is_none();
-        let chromeless = wizard
-            .as_ref()
-            .is_some_and(|w| w.bundle.source.project.theme.chromeless);
+        let theme = wizard.as_ref().map(|w| &w.bundle.source.project.theme);
+        let chromeless = theme.is_some_and(|t| t.chromeless);
+        let resizable = theme.is_none_or(|t| t.resizable);
         let html = webview_html()?;
         let home = model::data_home()?;
         let events = EventLoopBuilder::<Message>::with_user_event().build();
@@ -468,22 +507,33 @@ mod desktop {
         } else {
             "RS Installer Studio".to_owned()
         };
-        let window = WindowBuilder::new()
+        let size = if studio {
+            LogicalSize::new(1376., 860.)
+        } else {
+            LogicalSize::new(820., 540.)
+        };
+        let builder = WindowBuilder::new()
             .with_title(title)
             .with_decorations(!chromeless)
+            .with_resizable(resizable)
+            .with_maximizable(resizable)
             .with_window_icon(Icon::from_resource(1, Some(PhysicalSize::new(32, 32))).ok())
             .with_taskbar_icon(Icon::from_resource(1, Some(PhysicalSize::new(64, 64))).ok())
-            .with_inner_size(if studio {
-                LogicalSize::new(1376., 860.)
-            } else {
-                LogicalSize::new(820., 540.)
-            })
-            .with_min_inner_size(if studio {
+            .with_inner_size(size);
+        let builder = if resizable {
+            builder.with_min_inner_size(if studio {
                 LogicalSize::new(1024., 650.)
             } else {
                 LogicalSize::new(680., 470.)
             })
-            .build(&events)?;
+        } else {
+            // Constrain the client area in logical units so DPI changes still work.
+            builder.with_min_inner_size(size).with_max_inner_size(size)
+        };
+        let window = builder.build(&events)?;
+        if !resizable {
+            lock_frame(&window)?;
+        }
         let sender = events.create_proxy();
         let mut context = WebContext::new(Some(home.join("RSInstaller/WebView")));
         // NavigateToString may report a data URL instead of about:blank.
@@ -542,7 +592,7 @@ mod desktop {
                             let _ = window.drag_window();
                         }
                         "window-minimize" if chromeless => window.set_minimized(true),
-                        "window-maximize" if chromeless => {
+                        "window-maximize" if chromeless && resizable => {
                             window.set_maximized(!window.is_maximized())
                         }
                         "studio-theme" if studio => {

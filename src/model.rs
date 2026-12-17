@@ -200,6 +200,9 @@ pub struct Theme {
     pub welcome_art: WelcomeArt,
     #[serde(default)]
     pub chromeless: bool,
+    /// Allow resizing and maximizing the EXE wizard, including in chromeless mode.
+    #[serde(default = "yes")]
+    pub resizable: bool,
     #[serde(default = "no_backdrop")]
     #[schemars(regex(pattern = r"^(none|ferris|image)$"))]
     pub backdrop: String,

@@ -14,7 +14,8 @@ New-Item -ItemType Directory -Force -Path (Join-Path $guides 'docs') | Out-Null
 
 # Preserve the README links and reject stale files in the packaged directory.
 $files = @('README.md', 'docs\studio.png', 'docs\msi-service.png', 'docs\repair.png', 'docs\rollback.png', 'docs\settings.png', 'docs\autoupdate.png',
-           'docs\welcome.png', 'docs\classic.png', 'docs\studio-poster.png', 'docs\studio-setup.png', 'docs\project-icon.png')
+           'docs\welcome.png', 'docs\classic.png', 'docs\studio-poster.png', 'docs\studio-setup.png', 'docs\project-icon.png',
+           'docs\controls-resizable.png', 'docs\controls-fixed.png')
 $files += Get-ChildItem -LiteralPath (Join-Path $root 'docs') -Filter '*.md' -File |
     ForEach-Object { Join-Path 'docs' $_.Name }
 $destinations = $files | ForEach-Object { Join-Path $guides $_ }

@@ -195,7 +195,8 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .window-caption {padding:0 15px;height:32px;gap:9px;color:#313848;background:#f6f7fa;
   font:12px "Malgun Gothic",sans-serif;border-bottom:1px solid #1113}
 .window-caption span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:75%}
-.window-caption>svg:last-child {margin-left:20px}
+.caption-actions {display:flex;gap:28px;align-items:center}
+.caption-actions.fixed>svg:nth-child(2) {opacity:.32}
 .scale {justify-self:center;align-self:start;gap:5px;padding:3px 6px;border-radius:9px;
   background:var(--toolbar);box-shadow:0 4px 15px #0002;border:1px solid var(--line)}
 .scale .divider {margin:0 2px}
@@ -449,19 +450,25 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 /* The same frame dimensions and image positioning apply to every step,
    including maintenance, progress, and completion. */
 .app-icon {background:var(--project-icon) center/contain no-repeat;display:inline-block;flex:none}
-.wizard .window-tools {position:absolute;inset:0 0 auto;display:flex;align-items:center;z-index:5;height:34px}
+.wizard .window-tools {position:absolute;inset:0 0 auto;display:flex;align-items:flex-start;z-index:5;height:34px}
 .window-tools .drag-region {flex:1;height:100%;cursor:move}
-.wizard .window-tools button {
-  width:41px;height:31px;min-width:0;padding:0;border-radius:6px;
-  background:color-mix(in srgb,var(--background) 82%,transparent);color:var(--foreground)
+.window-actions {
+  display:flex;flex:none;overflow:hidden;border-bottom-left-radius:min(var(--radius),12px);
+  background:color-mix(in srgb,var(--background) 92%,transparent);color:var(--foreground);
+  box-shadow:0 1px 3px #0000000c
 }
-.wizard .window-tools button:hover:not(:disabled) {background:var(--soft)}
-.wizard .window-tools [data-action=window-close]:hover:not(:disabled) {background:#c42b1c;color:white}
-.wizard .window-tools button:disabled {opacity:.78}
+.wizard .window-actions button {
+  width:42px;height:32px;min-width:0;padding:0;border:0;border-radius:0;
+  background:transparent;color:inherit
+}
+.wizard .window-actions button:hover:not(:disabled) {background:color-mix(in srgb,currentColor 10%,transparent);color:inherit}
+.wizard .window-actions [data-action=window-close]:hover:not(:disabled) {background:#c42b1c;color:white}
+.wizard .window-actions button:disabled {opacity:.78}
+.wizard .window-actions button:focus-visible {outline-color:currentColor;outline-offset:-3px}
 .wizard.chromeless:not(.poster,.top) header {padding-top:40px}
 .wizard.chromeless.top>aside {padding-right:146px}
-.wizard.chromeless.top .window-tools button {color:var(--on-sidebar);background:transparent}
-.wizard.chromeless.top .window-tools button:hover:not(:disabled) {background:#0003}
+.wizard.chromeless.top:not(:has([data-action=window-maximize]))>aside {padding-right:104px}
+.wizard.chromeless.top .window-actions {background:color-mix(in srgb,var(--on-sidebar) 12%,transparent);color:var(--on-sidebar)}
 .wizard .backdrop {
   --side:center;position:absolute;inset:0;background:var(--project-background) var(--side) center/contain no-repeat;
   pointer-events:none;z-index:-1

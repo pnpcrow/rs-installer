@@ -29,7 +29,10 @@ use windows_sys::{
         },
         UI::WindowsAndMessaging::{
             FindWindowExW, FindWindowW, GWL_STYLE, GetClientRect, GetWindowLongW, GetWindowRect,
-            GetWindowThreadProcessId, PostMessageW, SW_HIDE, WM_CLOSE, WS_CAPTION,
+            GetWindowThreadProcessId, HTCAPTION, IsIconic, IsZoomed, PostMessageW, SC_MAXIMIZE,
+            SC_MINIMIZE, SC_RESTORE, SC_SIZE, SMTO_ABORTIFHUNG, SW_HIDE, SW_SHOWMAXIMIZED,
+            SendMessageTimeoutW, WM_CLOSE, WM_NCLBUTTONDBLCLK, WM_SYSCOMMAND, WS_CAPTION,
+            WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
         },
     },
     core::w,
@@ -125,7 +128,12 @@ impl Drop for Desktop {
 struct Wizard(PROCESS_INFORMATION);
 
 impl Wizard {
-    fn launch(exe: &Path, root: &Path, desktop: &mut Desktop) -> Result<Self> {
+    fn launch(
+        exe: &Path,
+        root: &Path,
+        desktop: &mut Desktop,
+        start_maximized: bool,
+    ) -> Result<Self> {
         let mut vars: Vec<_> = env::vars_os()
             .filter(|(key, _)| {
                 !["TEMP", "TMP", "LOCALAPPDATA"]
@@ -152,7 +160,11 @@ impl Wizard {
             cb: size_of::<STARTUPINFOW>() as u32,
             lpDesktop: desktop.name.as_mut_ptr(),
             dwFlags: STARTF_USESHOWWINDOW,
-            wShowWindow: SW_HIDE as u16,
+            wShowWindow: if start_maximized {
+                SW_SHOWMAXIMIZED
+            } else {
+                SW_HIDE
+            } as u16,
             ..Default::default()
         };
         let mut process = PROCESS_INFORMATION::default();
@@ -244,6 +256,27 @@ impl Wizard {
         }
     }
 
+    fn command(&self, hwnd: HWND, message: u32, command: u32) -> Result<()> {
+        ensure!(self.owns(hwnd), "Wizard window changed");
+        // SAFETY: only value parameters, synchronously addressed to this test
+        // wizard on the private desktop. Never inject physical input.
+        unsafe {
+            ensure!(
+                SendMessageTimeoutW(
+                    hwnd,
+                    message,
+                    command as usize,
+                    0,
+                    SMTO_ABORTIFHUNG,
+                    5000,
+                    ptr::null_mut()
+                ) != 0,
+                "Window message {message:x} timed out"
+            );
+        }
+        Ok(())
+    }
+
     fn close(&self, hwnd: HWND) -> Result<()> {
         ensure!(self.owns(hwnd), "Wizard window changed");
         // SAFETY: single close request to this live process's verified window.
@@ -288,7 +321,7 @@ struct Frame {
 }
 
 #[test]
-#[ignore = "requires a Windows session and WebView2, creates two signed wizards on a private desktop"]
+#[ignore = "requires a Windows session and WebView2, creates signed wizards on a private desktop"]
 fn signed_wizard_native_and_chromeless_frames() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
@@ -301,13 +334,12 @@ fn signed_wizard_native_and_chromeless_frames() -> Result<()> {
         "",
     )?;
     let mut desktop = Desktop::new()?;
-    let mut measure = |chromeless| -> Result<Frame> {
-        let mut patch = json!({"register_uninstaller":false});
-        if chromeless {
-            patch["theme"] = json!({"chromeless": true});
-        }
+    let mut measure = |chromeless: bool, resizable: bool| -> Result<Frame> {
+        let patch = json!({"register_uninstaller":false,
+            "theme":{"chromeless":chromeless,"resizable":resizable}});
         let p = author(root, "apply", &[], &patch.to_string())?;
         assert_eq!(p["theme"]["chromeless"], chromeless);
+        assert_eq!(p["theme"]["resizable"], resizable);
         let report = author(root, "build", &[], "")?;
         ensure!(
             report["signature"]["certificate_sha256"]
@@ -315,10 +347,36 @@ fn signed_wizard_native_and_chromeless_frames() -> Result<()> {
                 .is_some_and(|s| s.len() == 64)
         );
         let exe = Path::new(report["output"].as_str().context("No setup.exe")?);
-        let home = root.join(if chromeless { "custom" } else { "native" });
+        let home = root.join(format!("custom-{chromeless}-resize-{resizable}"));
         std::fs::create_dir(&home)?;
-        let wizard = Wizard::launch(exe, &home, &mut desktop)?;
+        // Also exercise a shortcut requesting a maximized fixed-size wizard.
+        let wizard = Wizard::launch(exe, &home, &mut desktop, !resizable)?;
         let (hwnd, frame) = wizard.observe(&title)?;
+        eprintln!("chromeless={chromeless} resizable={resizable} {frame:?}");
+        assert_eq!(frame.style & WS_THICKFRAME != 0, resizable);
+        assert_eq!(frame.style & WS_MAXIMIZEBOX != 0, resizable);
+        assert_ne!(frame.style & WS_MINIMIZEBOX, 0);
+        assert_eq!(unsafe { IsZoomed(hwnd) }, 0, "initial window state");
+        if resizable {
+            wizard.command(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE)?;
+            assert_ne!(unsafe { IsZoomed(hwnd) }, 0, "normal maximize command");
+            wizard.command(hwnd, WM_SYSCOMMAND, SC_RESTORE)?;
+        } else {
+            wizard.command(hwnd, WM_NCLBUTTONDBLCLK, HTCAPTION)?;
+            assert_eq!(unsafe { IsZoomed(hwnd) }, 0, "title bar double-click");
+            wizard.command(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE)?;
+            assert_eq!(unsafe { IsZoomed(hwnd) }, 0, "maximize system command");
+            wizard.command(hwnd, WM_SYSCOMMAND, SC_SIZE)?;
+            wizard.command(hwnd, WM_SYSCOMMAND, SC_MINIMIZE)?;
+            assert_ne!(unsafe { IsIconic(hwnd) }, 0, "minimization");
+            wizard.command(hwnd, WM_SYSCOMMAND, SC_RESTORE)?;
+            assert_eq!(unsafe { IsIconic(hwnd) }, 0, "restore");
+            let (_, restored) = wizard.observe(&title)?;
+            assert_eq!(
+                (restored.width, restored.height),
+                (frame.width, frame.height)
+            );
+        }
         wizard.close(hwnd)?;
         ensure!(
             !home.join("Programs").join(&name).try_exists()?,
@@ -326,14 +384,16 @@ fn signed_wizard_native_and_chromeless_frames() -> Result<()> {
         );
         Ok(frame)
     };
-    let native = measure(false)?;
-    let custom = measure(true)?;
-    eprintln!("native={native:?} chromeless={custom:?}");
-    assert_eq!(native.style & WS_CAPTION, WS_CAPTION);
-    // Tao keeps resize styles on top-level borderless windows and handles
-    // WM_NCCALCSIZE itself. Measure the actual non-client title bar as well.
-    assert!(native.vertical - native.horizontal > 8);
-    assert!(custom.vertical - custom.horizontal <= 8);
-    assert!(native.vertical > custom.vertical);
+    for resizable in [false, true] {
+        let native = measure(false, resizable)?;
+        let custom = measure(true, resizable)?;
+        assert_eq!(native.style & WS_CAPTION, WS_CAPTION);
+        // Tao handles WM_NCCALCSIZE itself. Measure the actual non-client
+        // title bar as well as the client area shared by both window styles.
+        assert!(native.vertical - native.horizontal > 8);
+        assert!(custom.vertical - custom.horizontal <= 8);
+        assert!(native.vertical > custom.vertical);
+        assert_eq!((native.width, native.height), (custom.width, custom.height));
+    }
     Ok(())
 }

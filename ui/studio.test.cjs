@@ -29,11 +29,14 @@ function checkAutoUpdateCLI(saved) {
     fs.writeFileSync(join(root,'hooks.js'),script);
     fs.writeFileSync(join(root,'installer.json'),JSON.stringify(saved));
     assert.deepEqual(run('get').autoupdate,saved.autoupdate);
+    assert.equal(run('apply','{"theme":{"resizable":false}}').theme.resizable,false);
+    assert.equal(run('get').theme.resizable,false);
+    assert.equal(run('apply','{"theme":{"resizable":null}}').theme.resizable,true);
     assert.equal(run('apply','{"autoupdate":null}').autoupdate.timeout_secs,15);
     const updated=run('apply',JSON.stringify({autoupdate:saved.autoupdate}));
     assert.deepEqual(updated.autoupdate,saved.autoupdate);
     assert.deepEqual(run('get').autoupdate,saved.autoupdate);
-    console.log('Studio to CLI autoupdate round trip passed');
+    console.log('Studio to CLI autoupdate and resizable round trips passed');
   } finally {
     for(const name of ['installer.json','hooks.js','payload/README.txt']) fs.rmSync(join(root,name),{force:true});
     fs.rmdirSync(payload);
@@ -61,8 +64,8 @@ async function run(browser) {
   const bind=path=>page.locator(`[data-bind="${path}"]`);
   const fresh={installed_version:null,action:'install',choices:['install'],warning:null,modules:['core']};
   const detected=(directory,detection=fresh)=>receive({type:'result',action:'detect',ok:true,data:{...detection,directory}});
-  const screenshot=async name=>{
-    if(process.env.RSI_SCREENSHOT_DIR) await page.screenshot({path:process.env.RSI_SCREENSHOT_DIR+'/'+name+'.png'});
+  const screenshot=async (name,clip)=>{
+    if(process.env.RSI_SCREENSHOT_DIR) await page.screenshot({path:process.env.RSI_SCREENSHOT_DIR+'/'+name+'.png',clip});
   };
   assert.deepEqual(await last(),{action:'ready'});
   await init('studio');
@@ -93,6 +96,11 @@ async function run(browser) {
     assert.equal(await sidebar(),side,'sidebar width changed at '+project.steps[index].kind);
   }
   await click('choose:0');
+  assert(await bind('theme.resizable').isChecked());
+  await bind('theme.resizable').uncheck();
+  assert.equal(await page.locator('.window-caption .caption-actions.fixed').count(),1);
+  await click('undo');
+  assert(await bind('theme.resizable').isChecked());
   await click('layout:poster');
   await bind('theme.chromeless').check();
   assert.equal(await page.locator('.preview-frame .window-caption').count(),0);
@@ -100,6 +108,9 @@ async function run(browser) {
   assert.equal(await bind('theme.welcome_art').count(),0);
   await page.locator('.step-settings > summary').click();
   await screenshot('studio-poster');
+  await bind('theme.resizable').uncheck();
+  assert.equal(await btn('window-maximize').count(),0);
+  await screenshot('studio-fixed');
   await bind('theme.content_position').selectOption('left');
   assert.equal(await page.locator('.wizard.content-left').count(),1);
   await bind('theme.image_fit').selectOption('cover');
@@ -126,6 +137,7 @@ async function run(browser) {
   const authored=(await last()).project;
   assert.equal(authored.theme.background_image,'assets/background.png');
   assert.equal(authored.theme.chromeless,true);
+  assert.equal(authored.theme.resizable,false);
   assert.equal(authored.icon,'assets/icon.png');
   assert(!JSON.stringify(authored).includes('base64'));
   await receive({type:'result',action:'save',ok:true});
@@ -236,8 +248,67 @@ async function run(browser) {
   const studioSetup=JSON.parse(fs.readFileSync('examples/studio/installer.json','utf8'));
   await init('wizard',{project:studioSetup,detection:fresh});
   assert.equal(await page.locator('.wizard.poster.chromeless .backdrop.builtin').count(),1);
+  const controls=page.locator('.window-actions');
+  const assertGroup=async count=>{
+    assert.equal(await controls.locator('button').count(),count);
+    assert(await controls.evaluate(group=>{
+      const buttons=[...group.children];
+      const bounds=group.getBoundingClientRect();
+      return getComputedStyle(group).backgroundColor!=='rgba(0, 0, 0, 0)' &&
+        buttons.every((btn,i)=>{
+          const r=btn.getBoundingClientRect();
+          return getComputedStyle(btn).borderRadius==='0px' && r.top===bounds.top && r.bottom===bounds.bottom
+            && r.left===(i?buttons[i-1].getBoundingClientRect().right:bounds.left);
+        }) && buttons.at(-1).getBoundingClientRect().right===bounds.right;
+    }));
+  };
+  await assertGroup(3);
   await screenshot('studio-setup');
+  const topRight={x:672,y:0,width:148,height:44};
+  await screenshot('controls-resizable',topRight);
+  const fixed=structuredClone(studioSetup);
+  fixed.theme.resizable=false;
+  await init('wizard',{project:fixed,detection:fresh});
+  await assertGroup(2);
+  assert.equal(await btn('window-maximize').count(),0);
+  await screenshot('fixed-setup');
+  await screenshot('controls-fixed',topRight);
+  await click('window-minimize');
+  assert.equal((await last()).action,'window-minimize');
+  const maximizeCount=()=>page.evaluate(()=>messages.filter(m=>m.action==='window-maximize').length);
+  const before=await maximizeCount();
+  await page.locator('.drag-region').dblclick();
+  assert.equal((await last()).action,'window-drag');
+  assert.equal(await maximizeCount(),before);
+  const fullscreenBlocked=()=>page.evaluate(()=>['F11','Enter'].every(key=>
+    !document.dispatchEvent(new KeyboardEvent('keydown',{key,altKey:key==='Enter',cancelable:true}))));
+  assert(await fullscreenBlocked());
+  await click('next');
+  await assertGroup(2);
+  await click('window-close');
+  assert.equal((await last()).action,'quit');
+  fixed.theme.chromeless=false;
+  await init('wizard',{project:fixed,detection:fresh});
+  assert.equal(await controls.count(),0);
+  assert(await fullscreenBlocked());
+  for(const layout of ['top','sidebar','minimal']){
+    for(const resizable of [true,false]){
+      const sample=structuredClone(project);
+      Object.assign(sample.theme,{layout,resizable,chromeless:true});
+      await init('wizard',{project:sample,detection:fresh});
+      await assertGroup(resizable?3:2);
+      const group=await controls.boundingBox();
+      const label=await page.locator(layout==='top'?'.wizard>aside .version':'.wizard header span').boundingBox();
+      assert(label.x+label.width<=group.x||label.y>=group.y+group.height);
+      await btn('window-close').hover();
+      assert.equal(await btn('window-close').evaluate(b=>getComputedStyle(b).backgroundColor),'rgb(196, 43, 28)');
+      assert.equal(await btn('window-minimize').evaluate(b=>getComputedStyle(b).backgroundColor),'rgba(0, 0, 0, 0)');
+    }
+  }
+  await page.mouse.move(10,100);
+  delete poster.theme.resizable; // Older projects remain resizable.
   await init('wizard',{project:poster,detection:fresh});
+  await assertGroup(3);
   await screenshot('poster');
   await click('window-minimize');
   assert.equal((await last()).action,'window-minimize');
@@ -245,6 +316,8 @@ async function run(browser) {
   assert.equal((await last()).action,'window-maximize');
   await page.locator('.drag-region').click();
   assert.equal((await last()).action,'window-drag');
+  await page.locator('.drag-region').dblclick();
+  assert.equal((await last()).action,'window-maximize');
   await click('window-close');
   assert.equal((await last()).action,'quit');
   await page.setViewportSize({width:680,height:470});

@@ -49,6 +49,7 @@ pub struct Bundle {
     pub source: SourceProject,
     pub signature: Value,
     pub exe: PathBuf,
+    pub legacy: bool,
     zip: ZipArchive<Payload>,
 }
 
@@ -103,6 +104,7 @@ impl Bundle {
             "package metadata too large"
         );
         let source: SourceProject = serde_json::from_slice(&config)?;
+        let legacy = !serde_json::from_slice::<Value>(&config)?["project"]["settings"].is_object();
         ensure!(
             source.project.package_format == crate::model::PackageFormat::Exe,
             "expected an EXE project"
@@ -112,6 +114,7 @@ impl Bundle {
             source,
             signature,
             exe,
+            legacy,
             zip,
         })
     }
@@ -120,7 +123,7 @@ impl Bundle {
         m: &Module,
         stage: &Path,
         report: &mut dyn FnMut(u8, &str) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let prefix = format!("files/{}/", m.id);
         let indices: Vec<_> = self
             .zip
@@ -136,7 +139,10 @@ impl Bundle {
             let mut out = new_file(stage, &rel)?;
             io::copy(&mut input, &mut out)?;
         }
-        Ok(())
+        Ok(indices
+            .into_iter()
+            .map(|name| name[prefix.len()..].to_string())
+            .collect())
     }
 }
 

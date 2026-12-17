@@ -116,13 +116,13 @@ enum Action {
         #[command(flatten)]
         options: Options,
     },
-    /// Start the wizard, or use --silent for unattended installation
+    /// Detect installation and version. Use --mode to require a particular action
     Install {
         package: Option<PathBuf>,
         #[command(flatten)]
         options: Options,
     },
-    /// Restore managed files from the original EXE or force Windows Installer repair
+    /// Fill missing files and settings without replacing existing files
     Repair {
         package: Option<PathBuf>,
         #[command(flatten)]
@@ -323,6 +323,7 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 Plan { source, options } | Prefetch { source, options } => (source, options),
                 _ => unreachable!(),
             };
+            let mut certificate = None;
             let p = if let Some(root) = path.as_ref().filter(|p| !setup && p.is_dir()) {
                 ensure!(
                     !cli.require_trusted && cli.certificate_sha256.is_none(),
@@ -339,7 +340,11 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 verify(&bundle.signature)?;
                 bundle.project
             } else {
-                open(path)?.source.project
+                let bundle = open(path)?;
+                certificate = bundle.signature["certificate_sha256"]
+                    .as_str()
+                    .map(str::to_owned);
+                bundle.source.project
             };
             if fetch {
                 ensure!(
@@ -348,7 +353,7 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 );
                 engine::prefetch(&p, &opts, &mut report)
             } else {
-                engine::plan(&p, &opts)
+                engine::plan(&p, &opts, certificate.as_deref())
             }
         }
         Install { .. } | Repair { .. } | Uninstall { .. } => {
@@ -376,10 +381,7 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 if op == Operation::Install {
                     return ui::wizard(bundle, opts, cli.log);
                 }
-                let dir = opts
-                    .dir
-                    .clone()
-                    .unwrap_or(bundle.source.project.directory()?);
+                let dir = engine::directory(&bundle.source.project, opts.dir.as_deref())?;
                 let verb = if op == Operation::Repair {
                     "복구"
                 } else {

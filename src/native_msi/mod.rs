@@ -1,8 +1,10 @@
 //! Native x64 Windows Installer packages. No nested EXE or elevated script actions.
 mod runtime;
+mod state;
 mod tables;
 
 pub use runtime::{check_options, is_msi, read, run, run_driver};
+pub use state::detect;
 
 use crate::{
     model::{Project, Scope, ServiceStart, Source, id_ok, reject_link, relative, under},
@@ -47,7 +49,10 @@ fn family(p: &Project) -> Uuid {
     )
 }
 fn product(p: &Project) -> Uuid {
-    Uuid::new_v5(&family(p), p.app.version.as_bytes())
+    version_product(p, &p.app.version)
+}
+fn version_product(p: &Project, version: &str) -> Uuid {
+    Uuid::new_v5(&family(p), version.as_bytes())
 }
 fn identifier(prefix: &str, key: &str) -> String {
     format!(
@@ -182,6 +187,22 @@ fn inputs(root: &Path, p: &Project) -> Result<BTreeMap<String, Entry>> {
         let folder = inf.parent().context("driver package folder required")?;
         let target = Path::new("Drivers").join(&d.id);
         walk(folder, &mut |src, rel| add(src, target.join(rel), None))?;
+    }
+    // MSI settings are user data, never service images or driver payloads.
+    for setting in &p.settings.files {
+        let path = key(&relative(setting, false)?);
+        let file = files
+            .get(&path)
+            .with_context(|| format!("missing MSI setting seed: {setting}"))?;
+        ensure!(
+            file.module.is_some()
+                && !file.dest.extension().is_some_and(|ext| [
+                    "exe", "dll", "sys", "ocx", "msi", "com", "bat", "cmd", "ps1"
+                ]
+                .iter()
+                .any(|x| ext.eq_ignore_ascii_case(x))),
+            "MSI settings must be application data: {setting}"
+        );
     }
     let always = if p.services.is_empty() {
         Vec::new()

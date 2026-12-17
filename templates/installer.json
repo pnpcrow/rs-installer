@@ -5,6 +5,7 @@
   "msi_ignore_script": false,
   "services": [],
   "drivers": [],
+  "settings": { "files": [] },
   "wizard_language": "ko",
   "app": {
     "id": "my-app",

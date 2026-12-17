@@ -11,6 +11,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+mod maintenance;
+mod settings;
+pub use maintenance::{Detection, Operation, detect_exe, detection, directory, select_operation};
 use std::{
     collections::BTreeMap,
     env,
@@ -46,6 +49,12 @@ pub struct Options {
     pub allow_build: bool,
     #[arg(long)]
     pub silent: bool,
+    /// Choose a compatible operation. Default is detection by installed version.
+    #[arg(long, value_enum)]
+    pub mode: Option<Operation>,
+    /// Acknowledge that rollback keeps migrated settings, which older apps may not read
+    #[arg(long)]
+    pub accept_rollback: bool,
 }
 
 fn parse_variable(value: &str) -> std::result::Result<(String, String), String> {
@@ -55,13 +64,6 @@ fn parse_variable(value: &str) -> std::result::Result<(String, String), String> 
     }
     Ok((key.into(), text.into()))
 }
-#[derive(PartialEq, Eq, Clone, Copy)]
-pub enum Operation {
-    Install,
-    Repair,
-    Uninstall,
-}
-
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     project: Project,
@@ -69,6 +71,16 @@ struct Receipt {
     certificate: String,
     package: String,
     files: BTreeMap<String, String>,
+    /// Each module's payload paths, excluding JS outputs. Older receipts have no map.
+    #[serde(default)]
+    outputs: BTreeMap<String, Vec<String>>,
+    /// Protected paths absent from this version's payload, e.g. after rollback.
+    #[serde(default)]
+    retained_settings: Vec<String>,
+    #[serde(default)]
+    settings_version: Option<String>,
+    #[serde(default, skip_serializing)]
+    legacy_protection: Option<LegacyProtection>,
     #[serde(default)]
     variables: BTreeMap<String, String>,
 }
@@ -79,31 +91,87 @@ pub fn audit(dir: &Path) -> Result<Value> {
     let receipt = read_receipt(dir)?.context("missing receipt")?;
     let mut missing = Vec::new();
     let mut changed = Vec::new();
+    let mut customized = Vec::new();
+    let settings = settings::paths(&receipt.project);
     for (name, expected) in &receipt.files {
         let path = under(dir, name)?;
         if !path.is_file() {
             missing.push(name);
         } else if digest(&path)? != *expected {
-            changed.push(name);
+            if settings.contains(&settings::key(name)) {
+                customized.push(name);
+            } else {
+                changed.push(name);
+            }
         }
     }
     Ok(
         json!({"app":receipt.project.app,"modules":receipt.modules,"package_sha256":receipt.package,
-        "healthy":changed.is_empty() && missing.is_empty(),"missing":missing,"changed":changed,"checked":receipt.files.len()}),
+        "healthy":changed.is_empty() && missing.is_empty(),"missing":missing,"changed":changed,"customized_settings":customized,"checked":receipt.files.len()}),
     )
 }
 fn read_receipt(dir: &Path) -> Result<Option<Receipt>> {
     let path = dir.join(RECEIPT);
-    if path.symlink_metadata().is_err() {
+    if let Err(e) = path.symlink_metadata() {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e.into());
+        }
         return Ok(None);
     }
     reject_link(&path)?;
-    let receipt: Receipt = serde_json::from_reader(File::open(path)?)?;
+    let mut receipt: Receipt = serde_json::from_reader(File::open(path)?)?;
+    if let Some(protection) = receipt.legacy_protection.take() {
+        receipt.project.settings.files = protection.files;
+        for r in &mut receipt.project.registry {
+            r.preserve = protection
+                .registry
+                .iter()
+                .any(|(k, n)| *k == r.key && *n == r.name);
+        }
+    }
     receipt.project.validate()?;
-    for file in receipt.files.keys() {
-        under(dir, file)?;
+    ensure!(
+        receipt.project.package_format == model::PackageFormat::Exe,
+        "expected EXE receipt"
+    );
+    receipt.project.resolve(Some(&receipt.modules))?;
+    for file in receipt.files.keys().chain(&receipt.retained_settings) {
+        relative(file, false)?;
     }
     Ok(Some(receipt))
+}
+
+// The Windows uninstaller is the signed EXE itself. Previously shipped 0.2
+// uninstallers accept new receipt fields but reject unknown Project fields.
+#[derive(Deserialize)]
+struct LegacyProtection {
+    files: Vec<String>,
+    registry: Vec<(String, String)>,
+}
+fn save_receipt(path: &Path, r: &Receipt, legacy: bool) -> Result<()> {
+    if !legacy {
+        return save_json(path, r);
+    }
+    let mut out = serde_json::to_value(r)?;
+    let keys = r
+        .project
+        .registry
+        .iter()
+        .filter(|e| e.preserve)
+        .map(|e| (&e.key, &e.name))
+        .collect::<Vec<_>>();
+    out["legacy_protection"] = json!({"files":r.project.settings.files,"registry":keys});
+    let project = out["project"].as_object_mut().context("invalid receipt")?;
+    project.remove("settings");
+    for r in project["registry"]
+        .as_array_mut()
+        .context("invalid registry")?
+    {
+        r.as_object_mut()
+            .context("invalid registry entry")?
+            .remove("preserve");
+    }
+    save_json(path, &out)
 }
 
 fn check_requirements(project: &Project, parent: &Path) -> Result<()> {
@@ -139,22 +207,37 @@ fn check_requirements(project: &Project, parent: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn plan(p: &Project, opts: &Options) -> Result<Value> {
-    if p.package_format == model::PackageFormat::Msi {
+pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
+    let dir = directory(p, opts.dir.as_deref())?;
+    let detected = if p.package_format == model::PackageFormat::Msi {
         crate::native_msi::check_options(opts)?;
-    }
-    let modules = p.resolve(opts.modules.as_deref())?;
-    let build = modules
-        .iter()
-        .any(|m| matches!(m.source, Source::Build { .. }));
+        crate::native_msi::detect(p)?
+    } else {
+        detect_exe(p, &dir, cert)?
+    };
+    let action = opts.mode.unwrap_or(detected.action);
+    ensure!(
+        detected.choices.contains(&action),
+        "requested operation is not available: {:?}",
+        detected.choices
+    );
+    let modules = maintenance::modules(p, opts, &detected, action)?;
+    let build = if action == Operation::Repair {
+        detected.repair_build_required
+    } else {
+        modules
+            .iter()
+            .any(|m| matches!(m.source, Source::Build { .. }))
+    };
     Ok(
-        json!({"app":p.app,"directory":opts.dir.clone().unwrap_or(p.directory()?),
+        json!({"app":p.app,"directory":dir,"detection":detected,"action":action,
+        "requires_rollback_consent":action == Operation::Rollback, "settings":p.settings,
         "package_format":p.package_format,"scope":p.scope,"services":p.services,"drivers":p.drivers,
         "requires_admin":p.scope==model::Scope::Machine,
-        "runs_script":p.package_format==model::PackageFormat::Exe,
+        "runs_script":p.package_format==model::PackageFormat::Exe && (action!=Operation::Repair || detected.missing_files!=Some(0)),
         "driver_application":"separate",
         "modules":modules,"requirements":p.requirements,"requires_build_consent":build,
-        "requires_license":p.steps.iter().any(|s|s.kind=="license"),"shortcuts":p.shortcuts,"registry":p.registry,
+        "requires_license":action!=Operation::Repair && p.steps.iter().any(|s|s.kind=="license"),"shortcuts":p.shortcuts,"registry":p.registry,
         "register_uninstaller":p.register_uninstaller}),
     )
 }
@@ -194,7 +277,7 @@ fn prepare(
     stage: &Path,
     opts: &Options,
     report: &mut Report,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     if matches!(&m.source, Source::Local { .. }) {
         return bundle.extract(m, stage, report);
     }
@@ -202,7 +285,7 @@ fn prepare(
     let cache = opts.cache.clone().unwrap_or(model::cache()?);
     let src = remote::prepare(m, tmp.path(), &cache, opts.offline, report)?;
     let base = relative(&m.target, src.is_dir())?;
-    let mut count = 0;
+    let mut outputs = Vec::new();
     walk(&src, &mut |f, rel| {
         let dest = if src.is_dir() {
             base.join(rel)
@@ -211,11 +294,15 @@ fn prepare(
         };
         let mut dst = new_file(stage, &dest)?;
         io::copy(&mut File::open(f)?, &mut dst)?;
-        count += 1;
+        outputs.push(
+            dest.to_str()
+                .context("invalid Unicode path")?
+                .replace('\\', "/"),
+        );
         Ok(())
     })?;
-    ensure!(count > 0, "empty output from module {}", m.id);
-    Ok(())
+    ensure!(!outputs.is_empty(), "empty output from module {}", m.id);
+    Ok(outputs)
 }
 
 fn maintenance_path(dir: &Path, p: &Project) -> Result<PathBuf> {
@@ -256,23 +343,9 @@ fn install_maintenance(
 }
 
 pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report) -> Result<Value> {
-    let p = bundle.source.project.clone();
-    let dir = std::path::absolute(opts.dir.clone().unwrap_or(p.directory()?))?;
-    ensure!(
-        dir.file_name().is_some(),
-        "설치 위치는 전용 하위 폴더여야 합니다."
-    );
+    let mut p = bundle.source.project.clone();
+    let dir = directory(&p, opts.dir.as_deref())?;
     let parent = dir.parent().context("invalid install directory")?;
-    ensure!(
-        !dir.components()
-            .any(|c| matches!(c, std::path::Component::ParentDir)),
-        "invalid destination"
-    );
-    for part in dir.ancestors() {
-        if part.symlink_metadata().is_ok() {
-            reject_link(part)?;
-        }
-    }
     let key = hex::encode(Sha256::digest(dir.to_string_lossy().to_lowercase()));
     let lock_path = env::temp_dir().join(format!("rsi-{key}.lock"));
     let lock = File::options()
@@ -282,51 +355,50 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
         .truncate(false)
         .open(lock_path)?;
     lock.try_lock().context("다른 설치 작업이 진행 중입니다.")?;
-    let previous = read_receipt(&dir)?;
     let cert = bundle.signature["certificate_sha256"]
         .as_str()
         .context("missing certificate")?
         .to_owned();
+    // Re-read under the destination lock. A wizard or a previous plan can be stale.
+    let (detected, mut previous) = maintenance::inspect(&p, &dir, Some(&cert))?;
+    let op = select_operation(op, &opts, &detected)?;
     let hash = digest(&bundle.exe)?;
     if let Some(old) = &previous {
-        ensure!(
-            old.project.app.id == p.app.id && old.certificate == cert,
-            "기존 설치의 앱 ID 또는 서명자가 다릅니다."
-        );
-        if op == Operation::Install {
-            ensure!(
-                semver::Version::parse(&p.app.version)?
-                    >= semver::Version::parse(&old.project.app.version)?,
-                "downgrade blocked"
-            );
-        } else {
+        if op == Operation::Uninstall {
             ensure!(hash == old.package, "현재 설치 버전의 패키지를 사용하세요.");
         }
-    } else {
-        ensure!(op == Operation::Install, "설치 기록을 찾을 수 없습니다.");
+        settings::inherit(&mut p, &old.project);
     }
-
-    let selected = if op == Operation::Install {
-        opts.modules.as_deref()
-    } else {
-        previous.as_ref().map(|r| r.modules.as_slice())
-    };
-    let modules = p.resolve(selected)?;
+    let modules = maintenance::modules(&p, &opts, &detected, op)?;
     let ids: Vec<_> = modules.iter().map(|m| m.id.clone()).collect();
     let uninstall = op == Operation::Uninstall;
+    let repair = op == Operation::Repair;
+    if repair && let Some(old) = &previous {
+        ensure!(
+            ids.len() == old.modules.len() && ids.iter().all(|id| old.modules.contains(id)),
+            "설치된 모듈 구성이 다릅니다. 원본 설치 파일을 사용하거나 재설치하세요."
+        );
+    }
     let mut variables = previous
         .as_ref()
         .map(|r| r.variables.clone())
         .unwrap_or_default();
-    variables.extend(opts.variables.iter().cloned());
+    if !repair {
+        variables.extend(opts.variables.iter().cloned());
+    }
+    if let Some(warning) = &detected.warning {
+        report(0, warning)?;
+    }
     let lang = opts.language.as_ref().unwrap_or(&p.wizard_language);
     let tr = |ko: &'static str, en: &'static str| if lang == "en" { en } else { ko };
-    if !uninstall {
+    let needs_files = !uninstall && (!repair || detected.missing_files != Some(0));
+    if needs_files {
         ensure!(
             opts.allow_build
                 || !modules
                     .iter()
-                    .any(|m| matches!(m.source, Source::Build { .. })),
+                    .any(|m| matches!(m.source, Source::Build { .. })
+                        && (!repair || detected.repair_modules.contains(&m.id))),
             "소스 빌드에는 명시적 동의가 필요합니다 (--allow-build)."
         );
         ensure!(
@@ -343,14 +415,23 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
         .prefix(".rsi-stage-")
         .tempdir_in(parent)?;
     let maintenance = maintenance_path(&dir, &p)?;
+    let settings_version = previous.as_ref().map(|r| {
+        r.settings_version
+            .as_ref()
+            .unwrap_or(&r.project.app.version)
+    });
     let mut ctx = json!({"app":p.app,"directory":dir,"modules":ids,"module":null,"os":env::consts::OS,
-        "arch":env::consts::ARCH,"upgrading":previous.is_some() && op==Operation::Install,
+        "arch":env::consts::ARCH,"upgrading":op==Operation::Update,"operation":op,
+        "previousVersion":detected.installed_version,"settingsVersion":settings_version,
         "repairing":op==Operation::Repair,"variables":variables,"language":lang});
-    let mut hooks = Hooks::new(&bundle.source.script)?;
     let mut files = BTreeMap::new();
+    let mut outputs = BTreeMap::new();
+    let mut migrated = BTreeMap::new();
     if uninstall {
+        let mut hooks = Hooks::new(&bundle.source.script)?;
         apply_events(hooks.call(Hook::BeforeUninstall, &ctx)?, None, 5, report)?;
-    } else {
+    } else if needs_files {
+        let mut hooks = Hooks::new(&bundle.source.script)?;
         apply_events(
             hooks.call(Hook::BeforeInstall, &ctx)?,
             Some(stage.path()),
@@ -361,10 +442,13 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
             let percent =
                 |n: u8| (6 + (i * 100 + usize::from(n)) * 78 / (100 * modules.len())) as u8;
             report(percent(0), &m.name)?;
-            prepare(&mut bundle, m, stage.path(), &opts, &mut |n, msg| {
-                report(percent(n), msg)
-            })
-            .with_context(|| format!("모듈 {} 준비 실패", m.id))?;
+            if !repair || detected.repair_modules.contains(&m.id) {
+                let paths = prepare(&mut bundle, m, stage.path(), &opts, &mut |n, msg| {
+                    report(percent(n), msg)
+                })
+                .with_context(|| format!("모듈 {} 준비 실패", m.id))?;
+                outputs.insert(m.id.clone(), paths);
+            }
             ctx["module"] = json!(m.id);
             apply_events(
                 hooks.call(Hook::AfterModule, &ctx)?,
@@ -384,60 +468,171 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
             files.insert(rel.to_str().unwrap().replace('\\', "/"), digest(path)?);
             Ok(())
         })?;
-        save_json(
-            &stage.path().join(RECEIPT),
-            &Receipt {
-                project: p.clone(),
-                modules: ids.clone(),
-                certificate: cert,
-                package: hash.clone(),
-                files: files.clone(),
-                variables,
-            },
-        )?;
+        if op == Operation::Update {
+            migrated = settings::Migration {
+                old: previous.as_ref().context("missing previous version")?,
+                directory: &dir,
+                stage: stage.path(),
+                files: &files,
+            }
+            .run(&mut hooks, &ctx, &bundle.source.project, report)?;
+        }
+        if !repair {
+            let retained_settings = settings::retained(previous.as_ref(), &p, &files);
+            save_receipt(
+                &stage.path().join(RECEIPT),
+                &Receipt {
+                    project: p.clone(),
+                    modules: ids.clone(),
+                    certificate: cert,
+                    package: hash.clone(),
+                    files: files.clone(),
+                    outputs,
+                    retained_settings,
+                    legacy_protection: None,
+                    settings_version: if matches!(op, Operation::Reinstall | Operation::Rollback) {
+                        settings_version.cloned()
+                    } else {
+                        Some(p.app.version.clone())
+                    },
+                    variables,
+                },
+                bundle.legacy,
+            )?;
+        }
     }
 
     report(88, tr("설치 파일 확인 중", "Checking files"))?;
     let mut changed = Changes::new(parent)?;
     let mut preserved = Vec::new();
+    let mut installed_files = 0;
+    let settings = settings::paths(&p);
+    let replacements: std::collections::BTreeSet<_> =
+        files.keys().map(|n| settings::key(n)).collect();
+    let mut repaired = Vec::new();
+    let mut refreshed = BTreeMap::new();
     if let Some(old) = &previous {
         for (name, old_hash) in &old.files {
             let path = under(&dir, name)?;
+            if repair {
+                if !path.try_exists()? {
+                    let staged = under(stage.path(), name)?;
+                    ensure!(
+                        staged.is_file(),
+                        "missing repair source: {name}. Use --mode reinstall"
+                    );
+                    let restored_hash = digest(&staged)?;
+                    if restored_hash != *old_hash {
+                        ensure!(
+                            old.package == hash,
+                            "changed repair source: {name}. Use --mode reinstall"
+                        );
+                        // Source builds and generated files can legitimately differ on
+                        // each run. Never adopt a hash from an existing user's file.
+                        refreshed.insert(name.clone(), restored_hash);
+                    }
+                    changed.add(&staged, &path)?;
+                    repaired.push(name.clone());
+                    installed_files += 1;
+                } else {
+                    ensure!(path.is_file(), "file collision: {name}");
+                }
+                continue;
+            }
             if !path.try_exists()? {
                 continue;
             }
-            if digest(&path)? != *old_hash {
-                if !files.contains_key(name) {
+            let key = settings::key(name);
+            if settings.contains(&key) {
+                if let Some(before) = migrated.get(&key) {
+                    ensure!(
+                        *before == digest(&path)?,
+                        "setting changed during migration: {name}"
+                    );
+                } else {
                     preserved.push(name.clone());
                     continue;
                 }
+            } else if (!replacements.contains(&key) || op == Operation::Update)
+                && digest(&path)? != *old_hash
+            {
                 ensure!(
-                    op == Operation::Repair,
-                    "사용자가 수정한 파일입니다: {name} (복구하려면 repair 사용)"
+                    !replacements.contains(&key),
+                    "사용자가 수정한 파일입니다: {name}. 설정 파일로 지정하거나 백업하세요."
                 );
+                preserved.push(name.clone());
+                continue;
             }
             changed.remove(&path)?;
         }
-        changed.remove(&dir.join(RECEIPT))?;
+        for path in &old.retained_settings {
+            if let Some(before) = migrated.get(&settings::key(path)) {
+                let dest = under(&dir, path)?;
+                if !before.is_empty() {
+                    ensure!(
+                        digest(&dest)? == *before,
+                        "retained setting changed: {path}"
+                    );
+                    changed.remove(&dest)?;
+                }
+            }
+        }
+        if !repair {
+            changed.remove(&dir.join(RECEIPT))?;
+        }
     }
-    if !uninstall {
+    if !refreshed.is_empty() {
+        let receipt = previous.as_mut().context("missing receipt")?;
+        receipt.files.extend(refreshed);
+        save_receipt(&stage.path().join(RECEIPT), receipt, bundle.legacy)?;
+        changed.remove(&dir.join(RECEIPT))?;
+        changed.add(&stage.path().join(RECEIPT), &dir.join(RECEIPT))?;
+    }
+    if !uninstall && !repair {
         for name in files.keys() {
-            changed.add(&stage.path().join(name), &under(&dir, name)?)?;
+            let target = under(&dir, name)?;
+            let key = settings::key(name);
+            if settings.contains(&key) && !migrated.contains_key(&key) && target.try_exists()? {
+                ensure!(target.is_file(), "setting path collision: {name}");
+                if !preserved.contains(name) {
+                    preserved.push(name.clone());
+                }
+                continue;
+            }
+            changed.add(&stage.path().join(name), &target)?;
+            installed_files += 1;
         }
         changed.add(&stage.path().join(RECEIPT), &dir.join(RECEIPT))?;
     }
     report(94, tr("시스템 설정 적용 중", "Applying system settings"))?;
-    let keep = !uninstall && p.register_uninstaller;
+    let current = if repair {
+        &previous.as_ref().context("missing receipt")?.project
+    } else {
+        &p
+    };
+    let keep = !uninstall && current.register_uninstaller;
     let mut maintenance_changes = None;
-    if keep {
+    if keep && repair && maintenance.try_exists()? {
+        reject_link(&maintenance)?;
+        ensure!(
+            digest(&maintenance)? == previous.as_ref().context("missing receipt")?.package,
+            "maintenance file collision"
+        );
+    }
+    if keep && (!repair || !maintenance.try_exists()?) {
+        ensure!(
+            !repair || previous.as_ref().is_some_and(|r| r.package == hash),
+            "복구용 설치 파일이 없습니다. 원본을 사용하거나 재설치하세요."
+        );
         maintenance_changes =
             install_maintenance(&bundle.exe, &maintenance, previous.as_ref(), &hash)?;
     }
     let system = integration::apply(
         &dir,
         previous.as_ref().map(|o| &o.project),
-        (!uninstall).then_some(&p),
+        (!uninstall).then_some(current),
         &maintenance,
+        op,
     )?;
     report(99, tr("변경 사항 저장 중", "Saving changes"))?;
     system.commit();
@@ -446,7 +641,9 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
         c.commit()
     }
     drop(bundle);
-    if let Some(old) = &previous {
+    if let Some(old) = &previous
+        && !repair
+    {
         if !keep
             && old.project.register_uninstaller
             && digest(&maintenance).is_ok_and(|v| v == old.package)
@@ -466,6 +663,9 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
     }
     let _ = report(100, tr("완료", "Done"));
     Ok(
-        json!({"directory":dir,"modules":ids,"installed_files":files.len(),"preserved":preserved,"uninstalled":uninstall}),
+        json!({"directory":dir,"modules":ids,"installed_files":installed_files,"preserved":preserved,
+        "repaired":repaired,"migrated":migrated.keys().collect::<Vec<_>>(),
+        "action":op,"previous_version":detected.installed_version,"version":p.app.version,
+        "warning":detected.warning,"uninstalled":uninstall}),
     )
 }

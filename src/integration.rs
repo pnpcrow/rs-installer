@@ -2,7 +2,12 @@
 //! installation (including the receipt) has succeeded.
 
 #[cfg(windows)]
-pub use platform::{apply, known_folder};
+pub use platform::{apply, installed_location, known_folder};
+
+#[cfg(not(windows))]
+pub fn installed_location(_: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
+    Ok(None)
+}
 
 #[cfg(not(windows))]
 pub struct Undo;
@@ -18,6 +23,7 @@ pub fn apply(
     old: Option<&crate::model::Project>,
     new: Option<&crate::model::Project>,
     _: &std::path::Path,
+    _: crate::engine::Operation,
 ) -> anyhow::Result<Undo> {
     for p in old.into_iter().chain(new) {
         anyhow::ensure!(
@@ -31,7 +37,8 @@ pub fn apply(
 #[cfg(windows)]
 mod platform {
     use crate::{
-        model::{Project, reject_link, relative, under},
+        engine::Operation,
+        model::{Project, id_ok, reject_link, relative, under},
         transaction::Changes,
     };
     use anyhow::{Context, Result, bail, ensure};
@@ -54,7 +61,11 @@ mod platform {
         },
         core::{HSTRING, Interface},
     };
-    use winreg::{RegKey, RegValue, enums::*, types::ToRegValue};
+    use winreg::{
+        RegKey, RegValue,
+        enums::*,
+        types::{FromRegValue, ToRegValue},
+    };
 
     pub fn known_folder(id: windows::core::GUID) -> Result<PathBuf> {
         // SAFETY: copy the NUL-terminated path before freeing its COM allocation.
@@ -86,6 +97,33 @@ mod platform {
         };
         optional(key.get_raw_value(name))
     }
+
+    /// Read only a path hint. Callers must still validate the receipt, app ID and signer.
+    pub fn installed_location(id: &str) -> Result<Option<PathBuf>> {
+        ensure!(id_ok(id), "Invalid application ID");
+        read_location(&format!(r"{UNINSTALL}\RSI-{id}"))
+    }
+
+    fn read_location(key: &str) -> Result<Option<PathBuf>> {
+        use std::path::{Component, Prefix};
+        let Some(raw) = read(key, "InstallLocation")? else {
+            return Ok(None);
+        };
+        ensure!(raw.vtype == REG_SZ, "InstallLocation must be a REG_SZ");
+        let value = String::from_reg_value(&raw)?;
+        let dir = PathBuf::from(&value);
+        // Never auto-probe network shares, device namespaces or volume roots based
+        // on an editable registry entry. This lookup does not access the filesystem.
+        ensure!(
+            dir.is_absolute()
+                && matches!(dir.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+                && dir.file_name().is_some()
+                && !dir.components().any(|p| p == Component::ParentDir)
+                && !value.contains(['\0', '"']),
+            "Invalid InstallLocation in HKCU\\{key}"
+        );
+        Ok(Some(dir))
+    }
     fn equals(current: &Option<RegValue<'static>>, expected: Option<&String>) -> bool {
         current.as_ref() == expected.map(ToRegValue::to_reg_value).as_ref()
     }
@@ -105,6 +143,12 @@ mod platform {
         before: Option<String>,
         after: Option<String>,
         created: bool,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum WriteMode {
+        ManageOwned,
+        FillMissing,
     }
 
     impl Write {
@@ -145,8 +189,12 @@ mod platform {
             name: &str,
             expected: Option<&String>,
             new: Option<&String>,
+            mode: WriteMode,
         ) -> Result<()> {
             let current = read(key, name)?;
+            if mode == WriteMode::FillMissing && (current.is_some() || new.is_none()) {
+                return Ok(());
+            }
             if current.is_some() && !equals(&current, expected) {
                 ensure!(new.is_none(), "Registry collision at HKCU\\{key} [{name}]");
                 return Ok(());
@@ -212,7 +260,14 @@ mod platform {
         }
     }
 
-    type Registry = BTreeMap<(String, String), (String, String, String)>;
+    struct Entry {
+        key: String,
+        name: String,
+        value: String,
+        preserve: bool,
+    }
+
+    type Registry = BTreeMap<(String, String), Entry>;
 
     fn registry(
         project: Option<&Project>,
@@ -225,14 +280,23 @@ mod platform {
         };
         let app = &project.app;
         let dir = directory.to_str().context("Invalid installation path")?;
-        let mut insert = |key: &str, name: &str, value: String| -> Result<()> {
+        let mut insert = |key: &str, name: &str, value: String, preserve: bool| -> Result<()> {
             ensure!(
                 !value.contains('\0') && !key.contains('\0') && !name.contains('\0'),
                 "Invalid registry string"
             );
             let id = (key.to_lowercase(), name.to_lowercase());
             ensure!(
-                map.insert(id, (key.into(), name.into(), value)).is_none(),
+                map.insert(
+                    id,
+                    Entry {
+                        key: key.into(),
+                        name: name.into(),
+                        value,
+                        preserve
+                    }
+                )
+                .is_none(),
                 "Duplicate registry entry HKCU\\{key} [{name}]"
             );
             Ok(())
@@ -248,7 +312,7 @@ mod platform {
                 .replace("{name}", &app.name)
                 .replace("{version}", &app.version)
                 .replace("{directory}", dir);
-            insert(key, &entry.name, value)?;
+            insert(key, &entry.name, value, entry.preserve)?;
         }
         if project.register_uninstaller {
             let key = format!(r"{UNINSTALL}\RSI-{}", app.id);
@@ -269,7 +333,7 @@ mod platform {
                 ("QuietUninstallString", format!("{command} --silent")),
                 ("UninstallString", command),
             ] {
-                insert(&key, name, value)?;
+                insert(&key, name, value, false)?;
             }
         }
         Ok(map)
@@ -356,6 +420,7 @@ mod platform {
         directory: &Path,
         old: Option<&Project>,
         new: Option<&Project>,
+        op: Operation,
     ) -> Result<()> {
         if old.into_iter().chain(new).all(|p| p.shortcuts.is_empty()) {
             return Ok(());
@@ -371,6 +436,7 @@ mod platform {
             &format!("{app}\0{}", directory.to_string_lossy().to_lowercase()),
             &before,
             &after,
+            op,
         )
     }
 
@@ -381,11 +447,24 @@ mod platform {
         owner: &str,
         before: &Links,
         after: &Links,
+        op: Operation,
     ) -> Result<()> {
         for id in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             let previous = before.get(id);
             let next = after.get(id);
             let (dest, target) = next.or(previous).unwrap();
+            let exists = optional(dest.symlink_metadata())?.is_some();
+            if exists {
+                reject_link(dest)?;
+                if op == Operation::Repair {
+                    ensure!(dest.is_file(), "Shortcut collision: {}", dest.display());
+                }
+            }
+            // Never recreate a present link or claim ownership of user edits
+            // by replacing its hash. Only brand-new links get a new hash.
+            if op == Operation::Repair && (exists || next.is_none()) {
+                continue;
+            }
             let folder = dest.parent().context("No shortcut folder")?;
             let identity = format!("{owner}\0{id}");
             let key = format!("{:x}", Sha256::digest(identity));
@@ -397,14 +476,12 @@ mod platform {
             } else {
                 None
             };
-            let exists = optional(dest.symlink_metadata())?.is_some();
             if exists {
-                reject_link(dest)?;
                 let owned =
                     dest.is_file() && saved.is_some() && saved.as_ref() == Some(&digest(dest)?);
                 if !owned {
                     ensure!(next.is_none(), "Shortcut collision: {}", dest.display());
-                    undo.write(hashes, &key, saved.as_ref(), None)?;
+                    undo.write(hashes, &key, saved.as_ref(), None, WriteMode::ManageOwned)?;
                     continue;
                 }
             }
@@ -426,7 +503,13 @@ mod platform {
                 None
             };
             undo.links.push(changes);
-            undo.write(hashes, &key, saved.as_ref(), hash.as_ref())?;
+            undo.write(
+                hashes,
+                &key,
+                saved.as_ref(),
+                hash.as_ref(),
+                WriteMode::ManageOwned,
+            )?;
         }
         Ok(())
     }
@@ -436,6 +519,7 @@ mod platform {
         old: Option<&Project>,
         new: Option<&Project>,
         maintenance: &Path,
+        op: Operation,
     ) -> Result<Undo> {
         let mut undo = Undo::default();
         let before = registry(old, directory, maintenance)?;
@@ -453,10 +537,25 @@ mod platform {
         for id in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             let previous = before.get(id);
             let next = after.get(id);
-            let (key, name, _) = next.or(previous).unwrap();
-            undo.write(key, name, previous.map(|v| &v.2), next.map(|v| &v.2))?;
+            let entry = next.or(previous).unwrap();
+            // A preserved setting may predate this install, outlive an uninstall
+            // or have been introduced in a newer version than a rollback target.
+            let mode = if op == Operation::Repair
+                || previous.into_iter().chain(next).any(|v| v.preserve)
+            {
+                WriteMode::FillMissing
+            } else {
+                WriteMode::ManageOwned
+            };
+            undo.write(
+                &entry.key,
+                &entry.name,
+                previous.map(|v| &v.value),
+                next.map(|v| &v.value),
+                mode,
+            )?;
         }
-        shortcuts(&mut undo, directory, old, new)?;
+        shortcuts(&mut undo, directory, old, new, op)?;
         Ok(undo)
     }
 
@@ -487,6 +586,102 @@ mod platform {
         }
 
         #[test]
+        fn location_is_a_read_only_hint() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let key = TestKey::create(root.path())?;
+            let handle = hkcu().open_subkey_with_flags(&key.0, KEY_READ | KEY_SET_VALUE)?;
+            assert_eq!(read_location(&key.0)?, None);
+            assert_eq!(handle.query_info()?.values, 0);
+            let directory = root.path().join("다른 설치 폴더");
+            handle.set_value("InstallLocation", &directory.to_str().unwrap())?;
+            assert_eq!(read_location(&key.0)?.as_ref(), Some(&directory));
+            assert!(!directory.exists());
+            for invalid in [
+                "not-absolute",
+                r"C:\",
+                r"C:\wrong\..\app",
+                r"\\server\share\app",
+            ] {
+                handle.set_value("InstallLocation", &invalid)?;
+                assert!(read_location(&key.0).is_err());
+            }
+            assert!(installed_location("invalid/id").is_err());
+            Ok(())
+        }
+
+        #[test]
+        fn settings_follow_maintenance_without_replacing_user_values() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let dir = root.path();
+            let maintenance = dir.join("setup.exe");
+            let key = TestKey::create(dir)?;
+            let handle = hkcu().open_subkey_with_flags(&key.0, KEY_READ | KEY_SET_VALUE)?;
+            let mut initial: Project =
+                serde_json::from_str(include_str!("../templates/installer.json"))?;
+            initial.register_uninstaller = false;
+            initial.shortcuts.clear();
+            initial.registry = vec![
+                crate::model::Registry {
+                    key: key.0.clone(),
+                    name: "Theme".into(),
+                    value: "light".into(),
+                    preserve: true,
+                },
+                crate::model::Registry {
+                    key: key.0.clone(),
+                    name: "Build".into(),
+                    value: "{version}".into(),
+                    preserve: false,
+                },
+            ];
+            let mut update = initial.clone();
+            update.app.version = "2.0.0".into();
+            update.registry[0].value = "dark".into();
+            let apply_op = |old: Option<&Project>, new: Option<&Project>, op| {
+                apply(dir, old, new, &maintenance, op)
+            };
+            let get = |name: &str| handle.get_value::<String, _>(name);
+
+            // An existing setting matching its original default is still preserved.
+            apply_op(None, Some(&initial), Operation::Install)?.commit();
+            apply_op(Some(&initial), Some(&update), Operation::Update)?.commit();
+            assert_eq!(get("Theme")?, "light");
+            assert_eq!(get("Build")?, "2.0.0");
+
+            // A changed setting must survive reinstallation and version rollback,
+            // even if only the newer package knows it is a setting.
+            handle.set_value("Theme", &"custom")?;
+            apply_op(Some(&update), Some(&update), Operation::Reinstall)?.commit();
+            assert_eq!(get("Theme")?, "custom");
+            let mut legacy = initial.clone();
+            legacy.registry[0].preserve = false;
+            apply_op(Some(&update), Some(&legacy), Operation::Rollback)?.commit();
+            assert_eq!(get("Theme")?, "custom");
+            assert_eq!(get("Build")?, initial.app.version);
+            apply_op(Some(&legacy), Some(&update), Operation::Update)?.commit();
+            assert_eq!(get("Theme")?, "custom");
+
+            for op in [
+                Operation::Repair,
+                Operation::Reinstall,
+                Operation::Update,
+                Operation::Rollback,
+            ] {
+                handle.delete_value("Theme")?;
+                drop(apply_op(Some(&update), Some(&update), op)?);
+                assert!(read(&key.0, "Theme")?.is_none());
+                apply_op(Some(&update), Some(&update), op)?.commit();
+                assert_eq!(get("Theme")?, "dark");
+            }
+            apply_op(Some(&update), None, Operation::Uninstall)?.commit();
+            assert_eq!(get("Theme")?, "dark");
+            assert!(read(&key.0, "Build")?.is_none());
+            apply_op(None, Some(&initial), Operation::Install)?.commit();
+            assert_eq!(get("Theme")?, "dark");
+            Ok(())
+        }
+
+        #[test]
         fn registry_rollback_upgrade_and_modified_value() -> Result<()> {
             let root = tempfile::tempdir()?;
             let dir = root.path().join("테스트 앱");
@@ -498,6 +693,7 @@ mod platform {
                 key: key.0.clone(),
                 name: "App".into(),
                 value: "{name} {version} {directory}".into(),
+                preserve: false,
             }];
             p.register_uninstaller = true;
             let entries = registry(Some(&p), &dir, &maintenance)?;
@@ -509,29 +705,54 @@ mod platform {
             assert!(
                 entries
                     .values()
-                    .any(|(_, name, value)| name == "QuietUninstallString" && *value == expected)
+                    .any(|entry| entry.name == "QuietUninstallString"
+                        && entry.value == expected
+                        && !entry.preserve)
             );
 
             p.register_uninstaller = false;
-            drop(apply(&dir, None, Some(&p), &maintenance)?);
+            drop(apply(
+                &dir,
+                None,
+                Some(&p),
+                &maintenance,
+                Operation::Install,
+            )?);
             assert!(read(&key.0, "App")?.is_none());
-            apply(&dir, None, Some(&p), &maintenance)?.commit();
+            apply(&dir, None, Some(&p), &maintenance, Operation::Install)?.commit();
             let first = format!("{} {} {}", p.app.name, p.app.version, dir.display());
             let current = || hkcu().open_subkey(&key.0)?.get_value::<String, _>("App");
             assert_eq!(current()?, first);
-            assert!(apply(&dir, None, Some(&p), &maintenance).is_err());
+            assert!(apply(&dir, None, Some(&p), &maintenance, Operation::Install).is_err());
             let mut update = p.clone();
             update.app.version = "9.0.0".into();
             {
-                let _rollback = apply(&dir, Some(&p), Some(&update), &maintenance)?;
+                let _rollback = apply(
+                    &dir,
+                    Some(&p),
+                    Some(&update),
+                    &maintenance,
+                    Operation::Update,
+                )?;
                 assert!(current()?.contains("9.0.0"));
             }
             assert_eq!(current()?, first);
             hkcu()
                 .open_subkey_with_flags(&key.0, KEY_SET_VALUE)?
                 .set_value("App", &"user edit")?;
-            assert!(apply(&dir, Some(&p), Some(&update), &maintenance).is_err());
-            apply(&dir, Some(&p), None, &maintenance)?.commit();
+            apply(&dir, Some(&p), Some(&p), &maintenance, Operation::Repair)?.commit();
+            assert_eq!(current()?, "user edit");
+            assert!(
+                apply(
+                    &dir,
+                    Some(&p),
+                    Some(&update),
+                    &maintenance,
+                    Operation::Update
+                )
+                .is_err()
+            );
+            apply(&dir, Some(&p), None, &maintenance, Operation::Uninstall)?.commit();
             assert_eq!(current()?, "user edit");
             Ok(())
         }
@@ -546,25 +767,32 @@ mod platform {
             let com = Apartment::open()?;
             let desired = Links::from([("example".into(), (dest.clone(), target))]);
             let empty = Links::new();
-            let change = |before: &Links, after: &Links| -> Result<Undo> {
+            let change = |before: &Links, after: &Links, op: Operation| -> Result<Undo> {
                 let mut undo = Undo::default();
-                update_links(&mut undo, &com, &key.0, "test", before, after)?;
+                update_links(&mut undo, &com, &key.0, "test", before, after, op)?;
                 Ok(undo)
             };
-            drop(change(&empty, &desired)?);
+            drop(change(&empty, &desired, Operation::Install)?);
             assert!(!dest.exists());
             assert_eq!(fs::read_dir(root.path())?.count(), 1);
-            change(&empty, &desired)?.commit();
+            change(&empty, &desired, Operation::Install)?.commit();
             let bytes = fs::read(&dest)?;
             assert!(bytes.len() > 76);
-            drop(change(&desired, &empty)?);
+            drop(change(&desired, &empty, Operation::Uninstall)?);
             assert_eq!(fs::read(&dest)?, bytes);
-            change(&desired, &empty)?.commit();
+            change(&desired, &empty, Operation::Uninstall)?.commit();
             assert!(!dest.exists());
-            change(&empty, &desired)?.commit();
+            change(&empty, &desired, Operation::Install)?.commit();
+            fs::remove_file(&dest)?;
+            drop(change(&desired, &desired, Operation::Repair)?);
+            assert!(!dest.exists());
+            change(&desired, &desired, Operation::Repair)?.commit();
+            assert!(fs::read(&dest)?.len() > 76);
             fs::write(&dest, b"user edit")?;
-            assert!(change(&desired, &desired).is_err());
-            change(&desired, &empty)?.commit();
+            change(&desired, &desired, Operation::Repair)?.commit();
+            assert_eq!(fs::read(&dest)?, b"user edit");
+            assert!(change(&desired, &desired, Operation::Reinstall).is_err());
+            change(&desired, &empty, Operation::Uninstall)?.commit();
             assert_eq!(fs::read(dest)?, b"user edit");
             assert_eq!(hkcu().open_subkey(&key.0)?.query_info()?.values, 0);
             Ok(())

@@ -1,7 +1,7 @@
-use super::{CAB, PROJECT_STREAM, family, guid, product, tables::feature};
+use super::{CAB, PROJECT_STREAM, family, guid, product, state, tables::feature};
 use crate::{
     driver,
-    engine::{Operation, Options},
+    engine::{Operation, Options, select_operation},
     model::{PackageFormat, Project, Scope, relative},
     package,
     project::SourceProject,
@@ -23,6 +23,7 @@ pub fn is_msi(path: &Path) -> bool {
 pub struct Verified {
     pub signature: Value,
     pub project: Project,
+    maintenance: bool,
     // Keep the verified source locked against writes and replacement during msiexec.
     path: PathBuf,
     _dirs: Vec<File>,
@@ -89,6 +90,7 @@ pub fn read(path: &Path) -> Result<Verified> {
     Ok(Verified {
         project,
         signature,
+        maintenance: props.get("RsiMaintenance").is_some_and(|v| v == "1"),
         path,
         _dirs: dirs,
         _lock: lock,
@@ -203,27 +205,151 @@ pub fn check_options(opts: &Options) -> Result<()> {
     );
     Ok(())
 }
-pub fn run(bundle: &Verified, op: Operation, opts: &Options) -> Result<Value> {
+
+// A late major upgrade protects settings by sharing their stable MSI
+// components across releases. Refuse any transition that would orphan them,
+// including a rollback to a package predating a new settings declaration.
+fn check_settings(old: &Project, next: &Project) -> Result<()> {
+    if old.settings.files.is_empty() && !old.registry.iter().any(|r| r.preserve) {
+        return Ok(());
+    }
+    ensure!(
+        old.app.install_dir.to_lowercase() == next.app.install_dir.to_lowercase(),
+        "MSI maintenance cannot relocate preserved settings"
+    );
+    let files = next
+        .settings
+        .files
+        .iter()
+        .map(|name| relative(name, false).map(|path| super::key(&path)))
+        .collect::<Result<std::collections::BTreeSet<_>>>()?;
+    for name in &old.settings.files {
+        ensure!(
+            files.contains(&super::key(&relative(name, false)?)),
+            "target MSI does not preserve existing setting: {name}"
+        );
+    }
+    for previous in old.registry.iter().filter(|r| r.preserve) {
+        ensure!(
+            next.registry.iter().any(|r| r.preserve
+                && r.key.to_lowercase() == previous.key.to_lowercase()
+                && r.name.to_lowercase() == previous.name.to_lowercase()),
+            "target MSI does not preserve an existing registry setting"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn missing_value(scope: Scope, value: &crate::model::Registry) -> Result<bool> {
+    use winreg::{
+        RegKey,
+        enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_64KEY},
+    };
+    let root = if scope == Scope::User {
+        HKEY_CURRENT_USER
+    } else {
+        HKEY_LOCAL_MACHINE
+    };
+    let query = RegKey::predef(root)
+        .open_subkey_with_flags(&value.key, KEY_QUERY_VALUE | KEY_WOW64_64KEY)
+        .and_then(|key| key.get_raw_value(&value.name));
+    match query {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e).context("cannot inspect MSI registry setting"),
+    }
+}
+#[cfg(not(windows))]
+fn missing_value(_: Scope, _: &crate::model::Registry) -> Result<bool> {
+    anyhow::bail!("Windows Installer is required")
+}
+
+pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Value> {
+    use Operation::*;
     let p = &bundle.project;
     check_options(opts)?;
-    ensure!(
-        op == Operation::Install || opts.modules.is_none(),
-        "--modules is for installation only"
-    );
-    let mut command = std::process::Command::new(msiexec()?);
-    let (verb, flag) = match op {
-        Operation::Install => ("Install", "/i"),
-        Operation::Repair => ("Repair", "/faums"),
-        Operation::Uninstall => ("Uninstall", "/x"),
+    let installed = state::lookup(p)?;
+    let detected = state::describe(p, installed.as_ref())?;
+    let mut maintenance = bundle.maintenance;
+    if let Some(previous) = &installed {
+        // Windows Installer 5 retains the original signed database in its cache.
+        // Do not hold a file lock there while msiexec removes the old product.
+        let cached = read(&previous.cached).context("cannot verify the installed MSI")?;
+        ensure!(
+            cached.signature["certificate_sha256"] == bundle.signature["certificate_sha256"],
+            "installed MSI signing certificate mismatch"
+        );
+        ensure!(
+            guid(product(&cached.project)) == previous.code,
+            "cached MSI identity mismatch"
+        );
+        if requested != Uninstall {
+            check_settings(&cached.project, p)?;
+            if detected.action == Repair {
+                maintenance = cached.maintenance;
+            }
+            ensure!(
+                detected.action != Rollback || bundle.maintenance,
+                "target MSI predates rollback support. Rebuild it with rollback support first."
+            );
+        }
+    }
+    let interactive = requested == Install && !opts.silent;
+    let prompted = interactive
+        && (detected.action == Rollback || (detected.action == Repair && opts.mode.is_none()));
+    let selected_options;
+    let opts = if interactive {
+        selected_options = crate::ui::choose_msi(p, &detected, opts)?;
+        &selected_options
+    } else {
+        opts
     };
-    if !opts.silent {
+    let op = select_operation(requested, opts, &detected)?;
+    ensure!(
+        op != Uninstall || opts.modules.is_none(),
+        "cannot select uninstall modules"
+    );
+    let modules = if let Some(ids) = &opts.modules {
+        let resolved = p
+            .resolve(Some(ids))?
+            .into_iter()
+            .map(|m| m.id.clone())
+            .collect::<Vec<_>>();
+        ensure!(
+            op != Repair
+                || (resolved.len() == detected.modules.len()
+                    && resolved.iter().all(|id| detected.modules.contains(id))),
+            "repair keeps installed modules. Use --mode reinstall to change them."
+        );
+        resolved
+    } else {
+        detected.modules.clone()
+    };
+    let mut command = std::process::Command::new(msiexec()?);
+    let mut registry = Vec::new();
+    if maintenance && op != Uninstall {
+        for value in p.registry.iter().filter(|r| !r.preserve) {
+            if op != Repair || missing_value(p.scope, value)? {
+                registry.push(super::tables::registry_feature(&value.key, &value.name));
+            }
+        }
+    }
+    let flag = match op {
+        Repair if !maintenance => "/fpums",
+        Uninstall => "/x",
+        Install | Update | Rollback | Reinstall | Repair => "/i",
+    };
+    let directory = p.directory()?;
+    if !opts.silent && !prompted {
         ensure!(
             crate::ui::confirm(&format!(
-                "{verb} {} {} ({:?})?\n{}",
+                "{op:?} {} {} ({:?})?\n{}\n{}",
                 p.app.name,
                 p.app.version,
                 p.scope,
-                p.directory()?.display()
+                directory.display(),
+                detected.warning.as_deref().unwrap_or_default()
             )),
             "cancelled"
         );
@@ -237,15 +363,55 @@ pub fn run(bundle: &Verified, op: Operation, opts: &Options) -> Result<Value> {
     } else {
         command.arg("/passive");
     }
-    if let Some(ids) = &opts.modules {
+    match op {
+        Install => {
+            command.arg("RSI_FRESH=1");
+        }
+        Update | Rollback => {
+            let code = &installed.as_ref().context("missing installed MSI")?.code;
+            command.arg("REINSTALLMODE=amus");
+            if op == Rollback {
+                command
+                    .arg(format!("RSI_ROLLBACK_FROM={code}"))
+                    .arg("RSI_ACCEPT_ROLLBACK=1");
+            } else {
+                command.arg(format!("RSI_UPDATE_FROM={code}"));
+            }
+        }
+        Reinstall => {
+            // Newly selected features are installed via ADDLOCAL. REINSTALL must
+            // contain only features that were already on disk and stay selected.
+            let mut retained = vec!["RsiBase".to_owned()];
+            retained.extend(registry.iter().cloned());
+            retained.extend(
+                modules
+                    .iter()
+                    .filter(|id| detected.modules.contains(id))
+                    .map(|id| feature(id)),
+            );
+            command
+                .arg(format!("REINSTALL={}", retained.join(",")))
+                .arg("REINSTALLMODE=amus");
+        }
+        Repair if maintenance => {
+            let mut repair = vec!["RsiBase".to_owned()];
+            repair.extend(modules.iter().map(|id| feature(id)));
+            repair.extend(registry.iter().cloned());
+            command
+                .arg(format!("REINSTALL={}", repair.join(",")))
+                .arg("REINSTALLMODE=pums");
+        }
+        Repair | Uninstall => {}
+    }
+    if !matches!(op, Repair | Uninstall) {
         let mut selected = vec!["RsiBase".to_owned()];
-        let resolved = p.resolve(Some(ids))?;
-        selected.extend(resolved.iter().map(|m| feature(&m.id)));
+        selected.extend(registry);
+        selected.extend(modules.iter().map(|id| feature(id)));
         command.arg(format!("ADDLOCAL={}", selected.join(",")));
         let remove = p
             .modules
             .iter()
-            .filter(|m| !resolved.iter().any(|s| s.id == m.id))
+            .filter(|m| !modules.contains(&m.id))
             .map(|m| feature(&m.id))
             .collect::<Vec<_>>();
         if !remove.is_empty() {
@@ -258,11 +424,21 @@ pub fn run(bundle: &Verified, op: Operation, opts: &Options) -> Result<Value> {
         .context("Windows Installer stopped")?;
     ensure!(
         matches!(status, 0 | 3010 | 1641),
-        "Windows Installer {verb} failed (msiexec {status})"
+        "Windows Installer {op:?} failed (msiexec {status})"
     );
+    if status == 0 {
+        let current = state::lookup(p)?;
+        let expected = (op != Uninstall).then_some(p.app.version.as_str());
+        ensure!(
+            current.as_ref().map(|v| v.version.as_str()) == expected,
+            "unexpected registered MSI version after {op:?}"
+        );
+    }
     Ok(
-        json!({"action":verb.to_lowercase(),"exit_code":status,"reboot_required":status!=0,
-        "directory":p.directory()?,"product_code":guid(product(p)),"scope":p.scope,
+        json!({"action":op,"exit_code":status,"reboot_required":status!=0,
+        "directory":directory,"product_code":guid(product(p)),"scope":p.scope,
+        "installed_version":detected.installed_version,"previous_version":detected.installed_version,
+        "version":p.app.version,"warning":detected.warning,"modules":modules,
         "drivers_applied":false}),
     )
 }

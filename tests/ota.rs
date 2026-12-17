@@ -176,10 +176,20 @@ fn prefetch_offline_install_repair_uninstall() -> Result<()> {
     assert_eq!(fs::read_to_string(&language)?, "안녕하세요");
     assert!(fs::read(&tool)?.starts_with(b"MZ"));
 
-    // Unusable sources must not touch already installed files.
+    // Missing-only repair must not fetch or execute an intact source module.
     let cached_source = cache.join(&source_hash);
     let original = fs::read(&cached_source)?;
     fs::write(&cached_source, "bad")?;
+    run(&mut offline("repair"))?;
+    fs::remove_file(&language)?;
+    let state: Value = serde_json::from_slice(&offline("plan").output()?.stdout)?;
+    assert_eq!(state["detection"]["repair_modules"], json!(["lang"]));
+    assert_eq!(state["requires_build_consent"], false);
+    run(&mut offline("repair"))?;
+    assert_eq!(fs::read_to_string(&language)?, "안녕하세요");
+    fs::remove_file(&tool)?;
+    assert!(!offline("repair").output()?.status.success());
+    // Once the compiled tool is missing, the source pin and consent both apply.
     assert!(
         !offline("repair")
             .arg("--allow-build")
@@ -188,11 +198,14 @@ fn prefetch_offline_install_repair_uninstall() -> Result<()> {
             .success()
     );
     assert_eq!(fs::read_to_string(&language)?, "안녕하세요");
-    assert!(tool.is_file());
+    assert!(!tool.exists());
     fs::write(cached_source, original)?;
     fs::remove_file(&language)?;
     fs::write(dir.join("custom.txt"), "user data")?;
     run(offline("repair").arg("--allow-build"))?;
+    assert!(fs::read(&tool)?.starts_with(b"MZ"));
+    let audit: Value = serde_json::from_slice(&rsi("audit", &dir).output()?.stdout)?;
+    assert_eq!(audit["healthy"], true, "recompiled tool must be tracked");
     assert_eq!(fs::read_to_string(&language)?, "안녕하세요");
     run(rsi("uninstall", &setup)
         .args(["--silent", "--dir"])

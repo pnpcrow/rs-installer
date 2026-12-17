@@ -171,3 +171,221 @@ fn signed_upgrade_rolls_back_on_collision_and_protects_user_files() -> Result<()
     assert!(!status.exists() && !extra.exists() && !receipt.exists());
     Ok(())
 }
+
+#[test]
+fn missing_only_repair_reinstall_migration_and_acknowledged_rollback() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let root = scratch.path();
+    let dir = root.join("custom");
+    let id = format!("rsi.test.{}", uuid::Uuid::new_v4().simple());
+    invoke(author(root, "init").args(["--id", &id]), "")?;
+    let patch = json!({
+        "register_uninstaller":false,
+        "settings":{"files":["settings.json","prefs.ini"]},
+        "modules":[{"id":"core","name":"App","required":true,"kind":"local","path":"payload"},
+            {"id":"addon","name":"Addon","kind":"local","path":"add.txt","selected":false}]
+    });
+    fs::write(root.join("add.txt"), "extra")?;
+    invoke(&mut author(root, "apply"), &patch.to_string())?;
+    fs::write(root.join("payload/README.txt"), "version1")?;
+    fs::write(root.join("payload/prefs.ini"), "default1")?;
+    fs::write(root.join("payload/settings.json"), r#"{"theme":"light"}"#)?;
+    fs::write(root.join("payload/obsolete.txt"), "v1 only")?;
+    let (v1, _) = build(root)?;
+    let call = |exe: &Path, action: &str, args: &[&str]| {
+        invoke(
+            command(exe, root)
+                .args([action, "--silent", "--dir"])
+                .arg(&dir)
+                .args(args),
+            "",
+        )
+    };
+    let plan = |exe: &Path| call(exe, "plan", &[]);
+    assert_eq!(plan(&v1)?["detection"]["choices"], json!(["install"]));
+    assert!(call(&v1, "install", &["--mode", "reinstall"]).is_err());
+    assert!(!dir.exists());
+    assert_eq!(
+        call(&v1, "install", &["--modules", "addon"])?["action"],
+        "install"
+    );
+    assert_eq!(
+        plan(&v1)?["detection"]["choices"],
+        json!(["repair", "reinstall"])
+    );
+    let settings = dir.join("settings.json");
+    let prefs = dir.join("prefs.ini");
+    let app = dir.join("README.txt");
+    let extra = dir.join("add.txt");
+    let unrelated = dir.join("user-notes.txt");
+    let receipt = dir.join(".rsi-receipt.json");
+    fs::write(&unrelated, "private")?;
+    fs::write(&app, "edited")?;
+    fs::write(&settings, r#"{"theme":"dark"}"#)?;
+    fs::remove_file(&prefs)?;
+    fs::remove_file(&extra)?;
+    assert!(call(&v1, "install", &["--modules", "core"]).is_err());
+    let repair = call(&v1, "install", &[])?;
+    assert_eq!(repair["action"], "repair");
+    assert_eq!(repair["installed_files"], 2);
+    assert_eq!(fs::read_to_string(&extra)?, "extra");
+    assert_eq!(fs::read_to_string(&prefs)?, "default1");
+    assert_eq!(fs::read_to_string(&app)?, "edited");
+    fs::write(&prefs, "custom")?;
+    assert_eq!(
+        call(&v1, "install", &["--mode", "reinstall"])?["action"],
+        "reinstall"
+    );
+    assert_eq!(fs::read_to_string(&app)?, "version1");
+    assert_eq!(fs::read_to_string(&settings)?, r#"{"theme":"dark"}"#);
+    assert_eq!(fs::read_to_string(&prefs)?, "custom");
+    let audit = invoke(&mut author(&dir, "audit"), "")?;
+    assert_eq!(audit["healthy"], true);
+    assert_eq!(
+        audit["customized_settings"],
+        json!(["prefs.ini", "settings.json"])
+    );
+    invoke(
+        author(root, "set").args(["/app/version", "-"]),
+        r#""2.0.0""#,
+    )?;
+    fs::write(root.join("payload/README.txt"), "version2")?;
+    fs::remove_file(root.join("payload/obsolete.txt"))?;
+    fs::write(root.join("payload/zz-new.txt"), "new")?;
+    fs::write(root.join("payload/v2.ini"), "new setting")?;
+    invoke(
+        author(root, "set").args(["/settings/files", "-"]),
+        r#"["settings.json","prefs.ini","v2.ini"]"#,
+    )?;
+    invoke(
+        author(root, "script").arg("--write"),
+        r#"
+        function migrateSettings(ctx) {
+            if(ctx.previousVersion !== "1.0.0" || !ctx.upgrading || ctx.operation !== "update") fail("wrong state");
+            const previous=JSON.parse(ctx.settings["settings.json"]);
+            if(ctx.variables.fail) writeFile("README.txt","unapproved");
+            if(previous.palette != null) {
+                if(ctx.settingsVersion !== "2.0.0") fail("wrong settings version after rollback");
+                writeFile("v2.ini",ctx.settings["v2.ini"] + " migrated");
+                return;
+            }
+            writeFile("settings.json",JSON.stringify({palette:previous.theme}));
+        }"#,
+    )?;
+    let (v2, _) = build(root)?;
+    assert_eq!(plan(&v2)?["action"], "update");
+    assert_eq!(plan(&v2)?["detection"]["modules"], json!(["core", "addon"]));
+    let original = fs::read(&receipt)?;
+    let denied = call(&v2, "install", &["--var", "fail=1"]).unwrap_err();
+    assert!(denied.to_string().contains("not a declared setting"));
+    // A late failure must also restore the pre-migration settings.
+    let collision = dir.join("zz-new.txt");
+    fs::write(&collision, "not owned")?;
+    assert!(call(&v2, "install", &[]).is_err());
+    assert_eq!(fs::read(&receipt)?, original);
+    assert_eq!(fs::read_to_string(&settings)?, r#"{"theme":"dark"}"#);
+    fs::remove_file(&collision)?;
+    let updated = call(&v2, "install", &[])?;
+    assert_eq!(updated["action"], "update");
+    assert_eq!(updated["migrated"], json!(["settings.json"]));
+    assert_eq!(fs::read_to_string(&settings)?, r#"{"palette":"dark"}"#);
+    assert_eq!(fs::read_to_string(&prefs)?, "custom");
+    assert!(!dir.join("obsolete.txt").exists());
+    assert!(extra.is_file());
+    let down = plan(&v1)?;
+    assert_eq!(down["action"], "rollback");
+    assert_eq!(down["requires_rollback_consent"], true);
+    assert!(
+        down["detection"]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("마이그레이션")
+    );
+    for flags in [
+        &[][..],
+        &["--mode", "rollback"][..],
+        &["--accept-rollback"][..],
+    ] {
+        assert!(call(&v1, "install", flags).is_err());
+        assert_eq!(fs::read_to_string(&app)?, "version2");
+    }
+    fs::write(&app, "edited again")?;
+    fs::write(dir.join("v2.ini"), "v2 user setting")?;
+    let result = call(&v1, "install", &["--mode", "rollback", "--accept-rollback"])?;
+    assert_eq!(result["action"], "rollback");
+    assert_eq!(fs::read_to_string(&settings)?, r#"{"palette":"dark"}"#);
+    assert_eq!(fs::read_to_string(&prefs)?, "custom");
+    assert_eq!(fs::read_to_string(&app)?, "version1");
+    assert!(dir.join("obsolete.txt").is_file());
+    assert!(!collision.exists());
+    assert_eq!(fs::read_to_string(&unrelated)?, "private");
+    assert_eq!(fs::read_to_string(dir.join("v2.ini"))?, "v2 user setting");
+    call(&v2, "install", &[])?;
+    assert_eq!(fs::read_to_string(&settings)?, r#"{"palette":"dark"}"#);
+    assert_eq!(
+        fs::read_to_string(dir.join("v2.ini"))?,
+        "v2 user setting migrated"
+    );
+    call(&v2, "uninstall", &[])?;
+    assert!(settings.exists() && prefs.exists() && unrelated.exists());
+    assert!(!app.exists() && !extra.exists() && !receipt.exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "registers and removes a temporary app under the current Windows user"]
+fn registered_custom_folder_is_discovered_and_signer_checked() -> Result<()> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let other = tempfile::tempdir()?;
+    let id = format!("RSITest{}", uuid::Uuid::new_v4().simple());
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RSI-{id}");
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    ensure!(
+        hkcu.open_subkey(&key)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    );
+    let dir = root.join("사용자 폴더");
+    for path in [root, other.path()] {
+        invoke(author(path, "init").args(["--id", &id, "--name", &id]), "")?;
+    }
+    let (setup, _) = build(root)?;
+    let (foreign, _) = build(other.path())?;
+    struct Cleanup<'a>(&'a Path, &'a Path, &'a Path);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            if self.2.join(".rsi-receipt.json").is_file() {
+                let _ = command(self.0, self.1)
+                    .args(["uninstall", "--silent", "--dir"])
+                    .arg(self.2)
+                    .output();
+            }
+        }
+    }
+    let _cleanup = Cleanup(&setup, root, &dir);
+    invoke(
+        command(&setup, root)
+            .args(["install", "--silent", "--dir"])
+            .arg(&dir),
+        "",
+    )?;
+    let action = |exe: &Path, verb: &str| invoke(command(exe, root).args([verb, "--silent"]), "");
+    let plan = action(&setup, "plan")?;
+    assert_eq!(plan["directory"], json!(dir));
+    assert_eq!(plan["action"], "repair");
+    fs::remove_file(dir.join("README.txt"))?;
+    for verb in ["plan", "install"] {
+        assert!(action(&foreign, verb).is_err());
+    }
+    assert!(!dir.join("README.txt").try_exists()?);
+    assert_eq!(action(&setup, "install")?["action"], "repair");
+    assert!(dir.join("README.txt").is_file());
+    action(&setup, "uninstall")?;
+    assert!(!dir.try_exists()?);
+    assert!(
+        hkcu.open_subkey(&key)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    );
+    Ok(())
+}

@@ -19,6 +19,14 @@ pub fn notice(msg: &str) {
 pub fn confirm(_: &str) -> bool {
     false
 }
+#[cfg(not(windows))]
+pub fn choose_msi(
+    _: &crate::model::Project,
+    _: &crate::engine::Detection,
+    _: &Options,
+) -> Result<Options> {
+    anyhow::bail!("Windows Installer is required")
+}
 
 #[cfg(windows)]
 pub use desktop::*;
@@ -65,6 +73,74 @@ mod desktop {
             .set_buttons(MessageButtons::OkCancel)
             .show()
             == MessageDialogResult::Ok
+    }
+    pub fn choose_msi(
+        p: &model::Project,
+        d: &engine::Detection,
+        opts: &Options,
+    ) -> Result<Options> {
+        let mut chosen = opts.clone();
+        let en = p.wizard_language == "en";
+        let Some(version) = d.installed_version.as_deref() else {
+            return Ok(chosen);
+        };
+        let title = format!("{} · {version}", p.app.name);
+        if d.action == Operation::Repair && opts.mode.is_none() {
+            let (repair, reinstall, cancel, description) = if en {
+                (
+                    "Repair",
+                    "Reinstall",
+                    "Cancel",
+                    "This version is installed.\n\nYes · Repair restores missing files and settings.\nNo · Reinstall replaces program files and keeps settings.",
+                )
+            } else {
+                (
+                    "리페어",
+                    "재설치",
+                    "취소",
+                    "같은 버전이 설치되어 있습니다.\n\n예 · 리페어로 누락된 파일과 설정만 복구합니다.\n아니요 · 재설치로 설정을 유지하고 프로그램 파일을 다시 설치합니다.",
+                )
+            };
+            let answer = MessageDialog::new()
+                .set_title(&title)
+                .set_description(description)
+                .set_buttons(MessageButtons::YesNoCancelCustom(
+                    repair.into(),
+                    reinstall.into(),
+                    cancel.into(),
+                ))
+                .show();
+            chosen.mode = Some(match answer {
+                MessageDialogResult::Yes => Operation::Repair,
+                MessageDialogResult::No => Operation::Reinstall,
+                MessageDialogResult::Custom(label) if label == repair => Operation::Repair,
+                MessageDialogResult::Custom(label) if label == reinstall => Operation::Reinstall,
+                _ => bail!("cancelled"),
+            });
+        } else if d.action == Operation::Rollback
+            && opts.mode.is_none_or(|v| v == Operation::Rollback)
+        {
+            let warning = d.warning.as_deref().context("missing rollback warning")?;
+            let question = if en {
+                "Roll back to this version?"
+            } else {
+                "이 버전으로 롤백하시겠습니까?"
+            };
+            let answer = MessageDialog::new()
+                .set_title("RS Installer")
+                .set_level(rfd::MessageLevel::Warning)
+                .set_description(format!(
+                    "{title} → {}\n{}\n\n{warning}\n\n{question}",
+                    p.app.version,
+                    p.directory()?.display()
+                ))
+                .set_buttons(MessageButtons::YesNoCancel)
+                .show();
+            ensure!(answer == MessageDialogResult::Yes, "cancelled");
+            chosen.mode = Some(Operation::Rollback);
+            chosen.accept_rollback = true;
+        }
+        Ok(chosen)
     }
     enum Message {
         Request(Value),
@@ -125,9 +201,11 @@ mod desktop {
                 }
             }
             let signature = &w.bundle.signature;
-            let dir = w.options.dir.clone().unwrap_or(p.directory()?);
+            let dir = engine::directory(&p, w.options.dir.as_deref())?;
+            let detection = engine::detect_exe(&p, &dir, signature["certificate_sha256"].as_str())?;
             return Ok(
                 json!({"type":"init","mode":"wizard","directory":dir,"project":p,
+                "detection":detection,"requested_mode":w.options.mode,"requested_modules":w.options.modules,
                 "trusted":signature["trusted"],"certificate":signature["certificate_sha256"]}),
             );
         }
@@ -218,6 +296,20 @@ mod desktop {
         }
         Ok(Value::Null)
     }
+    fn detect(w: &Wizard, msg: &Value) -> Result<Value> {
+        let dir = Path::new(
+            msg["directory"]
+                .as_str()
+                .context("invalid install directory")?,
+        );
+        let mut detected = json!(engine::detect_exe(
+            &w.bundle.source.project,
+            dir,
+            w.bundle.signature["certificate_sha256"].as_str()
+        )?);
+        detected["directory"] = json!(dir);
+        Ok(detected)
+    }
     fn install(
         exe: PathBuf,
         mut options: Options,
@@ -234,6 +326,10 @@ mod desktop {
         );
         ensure!(dir.is_absolute(), "절대 경로를 입력하세요.");
         options.dir = Some(dir);
+        let mode: Operation = serde_json::from_value(msg["mode"].clone())?;
+        ensure!(mode != Operation::Uninstall, "invalid install mode");
+        options.mode = Some(mode);
+        options.accept_rollback = msg["accept_rollback"] == true;
         options.modules = Some(serde_json::from_value(msg["modules"].clone())?);
         options.allow_build = msg["allowBuild"] == true;
         options.accept_license = msg["acceptLicense"] == true;
@@ -351,6 +447,9 @@ mod desktop {
                         "quit" if !busy => *flow = ControlFlow::Exit,
                         "cancel" => cancel.store(true, Ordering::Relaxed),
                         _ if busy => {}
+                        "detect" if !studio => {
+                            reply(&response(&action, detect(wizard.as_ref().unwrap(), &msg)));
+                        }
                         "open" | "new" | "pick" | "browse" => {
                             match dialog(&action, &msg, &mut root, studio) {
                                 Ok(data) => reply(&data),

@@ -73,6 +73,18 @@ const wizardText = {
     installing:'설치 중', failed:'설치 실패', complete:'설치 완료', preparing:'설치 파일을 준비하고 있습니다.',
     done:'마침', next:'다음', previous:'이전', close:'닫기', exit:'미리 보기 종료', cancel:'취소', retry:'다시 시도',
     noModules:'설치할 모듈을 선택하세요.', noLicense:'사용권 계약을 확인하고 동의하세요.',
+    maintenance:'기존 설치를 찾았습니다', operation:'작업', installed:'현재 버전', packageVersion:'설치 파일',
+    repair:'복구', reinstall:'재설치', update:'업데이트', rollback:'롤백',
+    repairInfo:'빠진 파일과 설정만 채웁니다. 수정한 파일은 그대로 둡니다.',
+    reinstallInfo:'설정을 유지하고 프로그램 파일을 제거한 뒤 다시 설치합니다.',
+    updateInfo:'기존 설정을 유지하거나 새 버전에 맞게 변환한 뒤 업데이트합니다.',
+    rollbackInfo:'현재 설정을 유지하고 프로그램 파일을 제거한 뒤 이전 버전을 설치합니다.',
+    rollbackTitle:'이전 버전에서 설정이 호환되지 않을 수 있습니다',
+    rollbackWarning:'마이그레이션 전의 설정은 복원할 수 없습니다. 진행하기 전에 현재 설정을 백업하세요.',
+    acceptRollback:'설정 복원 제한을 이해했으며 롤백에 동의합니다.',
+    fixedModules:'복구는 설치된 구성 요소만 대상으로 합니다. 구성을 바꾸려면 재설치를 선택하세요.',
+    checking:'기존 설치를 확인하고 있습니다.', fresh:'새로 설치할 폴더입니다.', detectError:'기존 설치를 확인할 수 없습니다.',
+    changeFolder:'다른 폴더 선택',
     proceed:'계속', preview:'미리 보기입니다. 실제 설치 작업을 실행하지 않습니다.',
     ok:'확인', stop:'설치 중단', stopQuestion:'진행 중인 설치를 취소하시겠습니까?',
     error:'설치를 완료하지 못했습니다.'
@@ -90,6 +102,18 @@ const wizardText = {
     installing:'Installing', failed:'Installation failed', complete:'Installation complete', preparing:'Preparing installation files.',
     done:'Finish', next:'Next', previous:'Back', close:'Close', exit:'Exit preview', cancel:'Cancel', retry:'Retry',
     noModules:'Select at least one module to install.', noLicense:'Read and accept the license agreement.',
+    maintenance:'Existing installation found', operation:'Action', installed:'Installed', packageVersion:'Installer',
+    repair:'Repair', reinstall:'Reinstall', update:'Update', rollback:'Roll back',
+    repairInfo:'Restore missing files and settings. Keep modified files.',
+    reinstallInfo:'Keep your settings, remove program files and install them again.',
+    updateInfo:'Keep your settings or migrate them to the new version during the update.',
+    rollbackInfo:'Keep your current settings, remove program files and install the older version.',
+    rollbackTitle:'The older version may not read your settings',
+    rollbackWarning:'Settings from before migration cannot be restored. Back up your current settings before you continue.',
+    acceptRollback:'I understand this limitation and agree to roll back.',
+    fixedModules:'Repair uses the installed components. Select Reinstall to change them.',
+    checking:'Checking for an existing installation.', fresh:'A new installation will be created here.', detectError:'Could not check for an existing installation.',
+    changeFolder:'Choose another folder',
     proceed:'Continue', preview:'Preview only. No changes will be made.',
     ok:'OK', stop:'Stop installation', stopQuestion:'Do you want to cancel the installation in progress?',
     error:'Could not complete the installation.'
@@ -161,13 +185,53 @@ let wiz, preview = false, zoom = 0, history = [], position = 0, saved = '', last
 let output = [], outputOpen = false, menuOpen = false;
 
 function resetWizard() {
+  clearTimeout(wiz?.timer);
   let path = host.directory || project.app.install_dir;
   if (host.mode==='studio' && host.base) path=host.base+project.app.install_dir.replaceAll('/','\\');
-  wiz = { step:0, directory:path, acceptLicense:false, allowBuild:false, selection:new Set(),
+  wiz = { step:0, directory:path, probe:null, checking:null,
     percent:0, events:[], error:'', done:false, running:false };
-  for (const m of project.modules) {
-    if (m.required || (host.modules ? host.modules.includes(m.id) : m.selected)) wiz.selection.add(m.id);
-  }
+  setDetection(host.mode==='wizard'?host.detection:null);
+}
+function setDetection(data) {
+  wiz.detection=data?.installed_version ? data : null;
+  const mode=wiz.detection?.choices.includes(host.requested_mode)?host.requested_mode:wiz.detection?.action;
+  chooseMode(mode || 'install');
+}
+function chooseMode(mode) {
+  wiz.mode=mode;
+  wiz.acceptLicense=wiz.acceptRollback=wiz.allowBuild=false;
+  // Rebuild the runtime sequence on each choice, leaving authored steps intact.
+  // Restoring missing files does not introduce new license terms.
+  const steps=mode==='repair'?project.steps.filter(s=>s.kind!=='license'):project.steps;
+  wiz.steps=wiz.detection ? [{kind:'maintenance',title:t('maintenance')},...steps] : steps;
+  const installed=wiz.detection?.modules;
+  const ids=mode==='repair' ? installed : host.requested_modules ?? host.modules ?? installed;
+  wiz.selection=new Set(project.modules.filter(m=>m.required || (ids ? ids.includes(m.id) : m.selected)).map(m=>m.id));
+}
+function operationLabel(detection=wiz.detection, mode=wiz.mode) {
+  return `${t(mode)} · ${detection.installed_version} → ${project.app.version}`;
+}
+function rollbackNotice() {
+  return `<div class="rollback-warning" role="alert">${icon('alert',21)}
+    <div><strong>${t('rollbackTitle')}</strong><div>${t('rollbackWarning')}</div></div>
+  </div>`;
+}
+function maintenance() {
+  const {choices,installed_version}=wiz.detection;
+  const canBrowse=project.steps.some(s=>s.kind==='directory');
+  return `<div class="detected">
+    <b>${t('installed')} ${h(installed_version)}</b>${icon('arrow')}<b>${t('packageVersion')} ${h(project.app.version)}</b>
+    <span>${h(wiz.directory)}</span>
+    ${canBrowse?button('browse','open',t('changeFolder'),t('changeFolder'),'secondary'):''}
+  </div>
+  <div class="mode-options" role="radiogroup" aria-label="${t('operation')}">
+    ${choices.map(mode=>`<label>
+      <input type="radio" data-action="mode" name="mode" value="${h(mode)}" ${wiz.mode===mode?'checked':''}>
+      <span><strong>${t(mode)}</strong><small>${t(mode+'Info')}</small></span>
+    </label>`).join('')}
+  </div>
+  ${wiz.mode==='rollback'?rollbackNotice()+check('agree-rollback',t('acceptRollback'),wiz.acceptRollback):''}
+  <div id="detection" aria-live="polite"></div>`;
 }
 function selectedIds() {
   const result = new Set(wiz.selection);
@@ -178,6 +242,11 @@ function selectedIds() {
 function selection() {
   const ids = selectedIds();
   return project.modules.filter(m=>ids.has(m.id));
+}
+function needsBuildConsent(modules=selection()) {
+  // Older hosts cannot rule out a build. Only an explicit negative skips consent.
+  if(wiz.mode==='repair' && wiz.detection?.repair_build_required===false) return false;
+  return modules.some(m=>m.kind==='build');
 }
 function insertVariables(value) {
   return String(value ?? '').replace(/\{(name|version|publisher|description|directory)\}/g,
@@ -191,6 +260,8 @@ function review() {
   const downloads = modules.filter(m=>m.kind==='download');
   return `<dl class="review">
     <dt>${t('destination')}</dt><dd>${h(wiz.directory)}</dd>
+    ${wiz.detection?`<dt>${t('operation')}</dt><dd class="operation"><strong>${h(operationLabel())}</strong>
+      ${wiz.mode==='rollback'?`<span title="${t('rollbackTitle')}">${icon('alert',16)}</span>`:''}</dd>`:''}
     <dt>${t('items')}</dt><dd>${modules.map(m => h(m.name)).join(', ') || '—'}</dd>
     <dt>${t('publisher')}</dt><dd>${h(project.app.publisher)}</dd>
   </dl>
@@ -198,7 +269,7 @@ function review() {
   ${downloads.length?`<details><summary>${t('sources')} (${downloads.length})</summary>
     ${downloads.map(m=>`<div class="build-details"><b>${h(m.name)}</b> · ${h(m.url)}
       <pre>SHA-256  ${h(m.sha256)}</pre></div>`).join('')}</details>`:''}
-  ${modules.some(m => m.kind==='build') ? buildConsent() : ''}`;
+  ${needsBuildConsent(modules) ? buildConsent() : ''}`;
 }
 function certificate() {
   return !host.certificate?'':`<details>
@@ -216,19 +287,21 @@ function buildConsent() {
 }
 function wizardContents(step) {
   switch (step.kind) {
+    case 'maintenance': return maintenance();
     case 'license': return `<div class="license-text" tabindex="0">${h(insertVariables(step.body))}</div>
       ${check('agree-license',t('accept'),wiz.acceptLicense)}`;
     case 'components': {
       const ids = selectedIds();
       const deps = new Set(selection().flatMap(m => m.depends));
-      return `<div class="module-options">${project.modules.map((m,i) =>
+      return `${wiz.mode==='repair'?`<p>${t('fixedModules')}</p>`:''}<div class="module-options">${project.modules.map((m,i) =>
         check('module:'+i, `<strong>${h(m.name)}</strong>
           <small>${m.required?t('required')+' · ':deps.has(m.id)?t('dependency')+' · ':''}${t(m.kind)}${m.description?'  |  '+h(m.description):''}</small>`,
-          ids.has(m.id),m.required||deps.has(m.id))).join('')}</div>`;
+          ids.has(m.id),wiz.mode==='repair'||m.required||deps.has(m.id))).join('')}</div>`;
     }
     case 'directory':return `<label class="field-name" for="location">${t('folder')}</label>
       <div class="location"><input id="location" value="${h(wiz.directory)}" spellcheck="false">
-      ${button('browse','open',t('browse'),t('choose'),'secondary',preview)}</div>`;
+      ${button('browse','open',t('browse'),t('choose'),'secondary',preview)}</div>
+      <div id="detection" aria-live="polite">${wiz.detection?h(operationLabel()):''}</div>`;
     case 'review': return review();
     case 'install': return `<div id="progress">${renderProgress()}</div>`;
     case 'welcome':return `<div class="publisher">${icon('modules',22)}
@@ -244,17 +317,21 @@ function renderProgress() {
     <pre class="events" aria-live="polite">${h(sample?t('preparing'):wiz.events.slice(-20).join('\n'))}</pre>`;
 }
 function wizard(index) {
-  const {theme,steps} = project;
+  const {theme} = project;
+  const {steps} = wiz;
   const step = steps[index];
   if (!step) return '<p class="empty">왼쪽에서 설치 단계를 추가하세요.</p>';
   const last = index === steps.length-1;
   const finish = step.kind==='finish' || wiz.done;
   const installing = step.kind==='install';
   const layout = Object.hasOwn(layouts,theme.layout) ? theme.layout : 'sidebar';
-  const next = step.next || t(finish?'done':steps[index+1]?.kind==='install'?'setup':last?'close':'next');
+  const committing=steps[index+1]?.kind==='install';
+  const next = committing && wiz.detection ? t(wiz.mode)
+    : step.next || t(finish?'done':committing?'setup':last?'close':'next');
   const disabled = (step.kind==='license' && !wiz.acceptLicense)
+    || (step.kind==='maintenance' && wiz.mode==='rollback' && !wiz.acceptRollback)
     || (step.kind==='components' && !selection().length) || (step.kind==='directory' && !wiz.directory.trim())
-    || (step.kind==='review' && !wiz.allowBuild && selection().some(m=>m.kind==='build'));
+    || (step.kind==='review' && !wiz.allowBuild && needsBuildConsent());
   const label = t(step.kind);
   return `<article lang="${language()}" class="wizard ${layout}" style="${h(styleVars(theme))}">
     <aside>
@@ -295,11 +372,68 @@ function goTo(index) {
   wiz.error='';
   refreshWizard();
 }
+
+// Probe edited destinations without replacing the focused input. The host sends
+// no request ID on errors, so only one probe can be in flight at a time.
+function probeDirectory(directory,immediate=false) {
+  clearTimeout(wiz.timer);
+  if(preview) {
+    wiz.directory=directory;
+    $('[data-action=next]').disabled=!directory.trim();
+    return;
+  }
+  wiz.probe={directory};
+  showDetection();
+  if(immediate) requestDetection();
+  else wiz.timer=setTimeout(requestDetection,300);
+}
+function requestDetection() {
+  clearTimeout(wiz.timer);
+  if(wiz.checking || !wiz.probe?.directory.trim() || wiz.probe.result) return;
+  wiz.checking=wiz.probe;
+  send('detect',{directory:wiz.checking.directory});
+}
+function showDetection() {
+  const {directory,result,error}=wiz.probe;
+  const status=$('#detection');
+  status.innerHTML=error?`<div class="wizard-error" role="alert">${h(error)}</div>`+button('detect','refresh',t('retry'))
+    : !directory.trim()?'': !result?t('checking'): result.installed_version?h(operationLabel(result,result.action)):t('fresh');
+  $('[data-action=next]').disabled=!result;
+}
+function detectionResult(data) {
+  const request=wiz.checking;
+  wiz.checking=null;
+  if(!request || !wiz.probe) return;
+  if(request!==wiz.probe) return requestDetection();
+  const onMaintenance=wiz.steps[wiz.step].kind==='maintenance';
+  if(data.ok && data.data?.directory===request.directory) {
+    wiz.probe.result=data.data;
+    if(onMaintenance) return applyDirectory();
+  } else if(onMaintenance) {
+    // A failed alternate-folder check must leave the original operation usable.
+    wiz.probe=null;
+    refreshWizard();
+    return notice(data.message||t('detectError'));
+  } else wiz.probe.error=data.message||t('detectError');
+  showDetection();
+}
+function applyDirectory() {
+  const result=wiz.probe.result;
+  wiz.probe=null;
+  wiz.directory=result.directory;
+  wiz.allowBuild=false;
+  if(!wiz.detection && !result.installed_version) return false;
+  // A new destination can change both the operation and the available modules.
+  setDetection(result);
+  goTo(0);
+  return true;
+}
 function startInstall() {
-  if (wiz.running) return;
+  if (wiz.running || wiz.probe) return;
+  if (wiz.mode==='rollback'&&!wiz.acceptRollback) return goTo(0);
   if (!selection().length) return notice(t('noModules'));
-  if (project.steps.some(s=>s.kind==='license')&&!wiz.acceptLicense) return notice(t('noLicense'));
-  if (selection().some(m=>m.kind==='build')&&!wiz.allowBuild) {
+  if (wiz.steps.some(s=>s.kind==='license')&&!wiz.acceptLicense) return notice(t('noLicense'));
+  if (needsBuildConsent()&&!wiz.allowBuild) {
     const approval=ask(t('permission'),certificate()+buildConsent(),t('proceed'),()=>{
       wiz.allowBuild=true;
       startInstall();
@@ -310,7 +444,7 @@ function startInstall() {
   wiz.running=true;
   wiz.percent=0;
   wiz.events=[];
-  goTo(project.steps.findIndex(s=>s.kind==='install'));
+  goTo(wiz.steps.findIndex(s=>s.kind==='install'));
   if (preview) {
     wiz.events=[t('preview')];
     wiz.percent=100;
@@ -319,17 +453,28 @@ function startInstall() {
     setTimeout(()=>{ if(preview && wiz===simulation && wiz.running) finishInstall(); },950);
   } else {
     send('install',{directory:wiz.directory, modules:[...selectedIds()],
-      acceptLicense:wiz.acceptLicense,allowBuild:wiz.allowBuild});
+      acceptLicense:wiz.acceptLicense,allowBuild:wiz.allowBuild,mode:wiz.mode,accept_rollback:wiz.acceptRollback});
   }
 }
 function finishInstall() {
   wiz.running=false;
   wiz.done=true;
   wiz.percent=100;
-  goTo(Math.min(wiz.step+1,project.steps.length-1));
+  goTo(Math.min(wiz.step+1,wiz.steps.length-1));
 }
 function wizardAction(key, arg, el) {
   switch(key) {
+    case 'mode':
+      if(!wiz.detection?.choices.includes(el.value)) return;
+      chooseMode(el.value);
+      refreshWizard();
+      if(wiz.probe) showDetection();
+      $('input[name=mode]:checked').focus({preventScroll:true});
+      break;
+    case 'agree-rollback':
+      wiz.acceptRollback=el.checked;
+      $('[data-action=next]').disabled=!!wiz.probe || !wiz.acceptRollback;
+      break;
     case 'agree-build':
       if($('#prompt')) $('#prompt [value=ok]').disabled=!el.checked;
       else {
@@ -339,6 +484,7 @@ function wizardAction(key, arg, el) {
       break;
     case 'agree-license':wiz.acceptLicense=el.checked; refreshWizard(); break;
     case 'module': {
+      if(wiz.mode==='repair') return;
       const id=project.modules[arg].id;
       if (el.checked) wiz.selection.add(id);
       else wiz.selection.delete(id);
@@ -349,15 +495,21 @@ function wizardAction(key, arg, el) {
       break;
     }
     case 'browse': if (!preview) send('browse'); break;
+    case 'detect': probeDirectory(wiz.probe.directory,true); break;
     case 'next': {
-      const next=project.steps[wiz.step+1];
+      if(wiz.probe && (!wiz.probe.result || applyDirectory())) return;
+      const next=wiz.steps[wiz.step+1];
       if (!next || wiz.done) closeWindow();
       else if (next.kind==='install') startInstall();
       else goTo(wiz.step+1);
       break;
     }
     case 'retry': startInstall(); break;
-    case 'previous': goTo(wiz.step-1); break;
+    case 'previous':
+      clearTimeout(wiz.timer);
+      wiz.probe=null;
+      goTo(wiz.step-1);
+      break;
     case 'cancel': closeWindow(); break;
   }
 }
@@ -472,6 +624,7 @@ function field(path,label,type='text',hint='',choices={},disabled=false) {
   if(type==='select') input=`<select ${attr}>${Object.entries(choices).map(([key,label])=>
     `<option value="${h(key)}" ${key===val?'selected':''}>${h(label)}</option>`).join('')}</select>`;
   else if(type==='area') input=`<textarea ${attr} rows="4" placeholder="${h(hint)}">\n${h(val)}</textarea>`;
+  else if(type==='paths') input=`<textarea ${attr} data-paths="1" rows="3" placeholder="${h(hint)}" spellcheck="false">\n${h(val.join('\n'))}</textarea>`;
   else if(type==='color') input=`<span class="swatch"><input type="color" ${attr} value="${color(val,palette[k])}">
     <input type="text" ${attr} value="${h(val)}" maxlength="7" spellcheck="false"></span>`;
   else if(type==='range') input=`<span class="row"><input type="range" min="0" max="40" ${attr} value="${h(val)}">
@@ -511,10 +664,10 @@ function addRow(path,label,renderRow) {
     <div class="records">${project[path].map((_,i)=>`<div class="record">${renderRow(`${path}.${i}.`)}${button('delete:'+path+':'+i,'trash','','삭제','danger')}</div>`).join('')}</div>`;
 }
 const projectSections={
-  package:'패키지 형식', 'app-settings':'제품 정보', system:'Windows 설정', services:'시스템 서비스', drivers:'PnP 드라이버'
+  package:'패키지 형식', 'app-settings':'제품 정보', system:'Windows 설정', settings:'설정 유지', services:'시스템 서비스', drivers:'PnP 드라이버'
 };
 function projectNav() {
-  const icons={package:'modules','app-settings':'welcome',system:'project',services:'services',drivers:'drivers'};
+  const icons={package:'modules','app-settings':'welcome',system:'project',settings:'refresh',services:'services',drivers:'drivers'};
   return `<nav class="navigator project-nav">
     <div class="heading"><strong>프로젝트 설정</strong></div>
     <div class="nav-list">${Object.entries(projectSections).map(([id,label])=>
@@ -582,7 +735,17 @@ function windowsSettings() {
     ${addRow('shortcuts','바로 가기',p=>field(p+'name','이름')+field(p+'path','설치된 파일')+
       field(p+'location','위치','select','',{desktop:'바탕 화면',start_menu:'시작 메뉴'}))}
     ${addRow('registry','레지스트리 · '+(isMachine()?'HKLM':'HKCU'),p=>field(p+'key','키','text','Software\\MyApp')+
-      field(p+'name','이름')+field(p+'value','문자열 값'))}
+      field(p+'name','이름')+field(p+'value','문자열 값')+field(p+'preserve','설정 유지','bool'))}
+  </section>`;
+}
+function maintenanceSettings() {
+  return `<section id="settings">
+    <h2>${projectSections.settings}</h2>
+    <small>설치 폴더를 기준으로 설정 파일의 상대 경로를 한 줄에 하나씩 입력하세요.</small>
+    ${field('settings.files','유지할 설정 파일','paths','config/preferences.json\nsettings.ini')}
+    ${info('유지할 레지스트리 값은 Windows 설정에서 각 항목의 ‘설정 유지’를 선택하세요.')}
+    <small>${isMsi()?'MSI는 로컬 모듈에 포함된 데이터 파일만 설정으로 지정할 수 있습니다.':
+      'EXE 업데이트에서 설정을 변환하려면 스크립트에 migrateSettings(ctx)를 추가하세요. 롤백해도 변환 전의 설정은 복원되지 않습니다.'}</small>
   </section>`;
 }
 function serviceRow(p,service) {
@@ -615,7 +778,7 @@ function machineSettings(path,title,help,row) {
 }
 function projectEditor() {
   return `${projectNav()}<div class="sheet project-sheet"><div class="form">
-    ${packageOptions()+appSettings()+windowsSettings()}
+    ${packageOptions()+appSettings()+windowsSettings()+maintenanceSettings()}
     ${machineSettings('services','서비스','필수 로컬 모듈에 포함된 x64 Windows 서비스 실행 파일을 지정하세요. 일반 데스크톱 앱은 서비스로 사용할 수 없습니다.',serviceRow)}
     ${machineSettings('drivers','드라이버','프로젝트 안의 전용 폴더에 INF와 CAT를 함께 넣으세요. MSI는 해당 폴더 전체를 배포합니다. 드라이버 저장소 등록은 관리자 권한으로 CLI에서 별도 적용하세요.',driverRow)}
   </div></div>`;
@@ -662,7 +825,7 @@ function moduleEditor() {
   </div></div>`;
 }
 
-const hooks = ['beforeInstall','afterModule','afterInstall','beforeUninstall'];
+const hooks = ['beforeInstall','afterModule','afterInstall','migrateSettings','beforeUninstall'];
 function textEditor(isScript) {
   const text=isScript ? script : JSON.stringify(project,null,2);
   return `<section class="editor">
@@ -680,7 +843,8 @@ function textEditor(isScript) {
       </div>
       <div class="group help">
         <b>컨텍스트 · ctx</b>
-        <code>app, directory, modules, module, os, arch, language, variables, upgrading, repairing</code>
+        <code>app, directory, modules, module, os, arch, language, variables, operation, previousVersion, upgrading, repairing</code>
+        <span>업데이트 시 migrateSettings(ctx)에서 ctx.settings["config/app.ini"]로 기존 UTF-8 설정을 읽고 writeFile로 변환한 내용을 저장하세요. 프로젝트에서 설정 파일로 지정하고 기본 파일을 패키지에 포함해야 합니다.</span>
         <span>ctx.language는 마법사 언어입니다. ctx.variables는 CLI에서 --var 이름=값으로 전달합니다. 설치 기록에 저장되므로 비밀 값은 제외하세요.</span>
         <b>함수</b>
         <code>log(message)</code><span>설치 로그에 기록합니다.</span>
@@ -907,7 +1071,7 @@ function addModule() {
 function insertRecord(path) {
   const records=project[path] ??= [];
   switch(path) {
-    case 'registry': records.push({key:'Software\\'+project.app.id,name:'',value:''});break;
+    case 'registry': records.push({key:'Software\\'+project.app.id,name:'',value:'',preserve:false});break;
     case 'shortcuts': records.push({name:project.app.name,path:'',location:'start_menu'});break;
     case 'services':
       records.push({name:'',display_name:'',description:'',path:'',account:'local_service',start:'manual',start_on_install:false});
@@ -1013,8 +1177,7 @@ document.addEventListener('click',e=>{
 document.addEventListener('input',e=>{
   const el=e.target;
   if(el.id==='location') {
-    wiz.directory=el.value;
-    $('[data-action="next"]').disabled=!el.value.trim();
+    probeDirectory(el.value);
     return;
   }
   if(el.id==='code' && tab==='script') {
@@ -1036,7 +1199,8 @@ document.addEventListener('input',e=>{
   const path=el.dataset.bind;
   if(!path) return;
   const [obj,key]=ref(path);
-  const value=el.dataset.list?el.value.split(',').map(s=>s.trim()).filter(Boolean):
+  const value=el.dataset.paths?el.value.split('\n').map(s=>s.trim()).filter(Boolean):
+    el.dataset.list?el.value.split(',').map(s=>s.trim()).filter(Boolean):
     ['range','number'].includes(el.type)?Number(el.value):el.type==='checkbox'?el.checked:el.value;
   if((key==='scope'&&value==='user') || (key==='package_format'&&value==='exe')) {
     if(project.services?.length || project.drivers?.length) {
@@ -1071,7 +1235,7 @@ document.addEventListener('input',e=>{
   updatePreview();
 });
 document.addEventListener('change',e=>{
-  if(e.target.dataset.action && e.target.type==='checkbox') {
+  if(e.target.dataset.action && ['checkbox','radio'].includes(e.target.type)) {
     const [key,arg]=e.target.dataset.action.split(':');
     wizardAction(key,arg,e.target);
   }
@@ -1138,6 +1302,8 @@ window.receive = data => {
   if(data.type==='init') {
     host=data;
     project=data.project;
+    project.settings??={};
+    project.settings.files??=[];
     document.documentElement.lang=host.mode==='wizard'?language():'ko';
     const partial=project.app.install_dir.replaceAll('/','\\');
     if (partial && host.directory?.endsWith(partial)) host.base=host.directory.slice(0,-partial.length);
@@ -1170,10 +1336,14 @@ window.receive = data => {
         wiz.error=data.message||t('error');
         refreshWizard();
       }
+    } else if(data.action==='detect') {
+      detectionResult(data);
     } else if(data.action==='browse') {
-      if(data.ok && data.data) wiz.directory=data.data;
+      if(data.ok && data.data) {
+        if($('#location')) $('#location').value=data.data;
+        probeDirectory(data.data,true);
+      }
       else if(!data.ok && data.message) return notice(data.message);
-      refreshWizard();
     } else if(data.action==='pick') {
       if(data.ok && data.data && picker) {
         const [obj,key]=ref(picker);

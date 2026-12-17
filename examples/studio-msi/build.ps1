@@ -13,7 +13,7 @@ $guides = Join-Path $payload 'docs'
 New-Item -ItemType Directory -Force -Path (Join-Path $guides 'docs') | Out-Null
 
 # Preserve the README links and reject stale files in the packaged directory.
-$files = @('README.md', 'docs\studio.png', 'docs\msi-service.png')
+$files = @('README.md', 'docs\studio.png', 'docs\msi-service.png', 'docs\repair.png', 'docs\rollback.png', 'docs\settings.png')
 $files += Get-ChildItem -LiteralPath (Join-Path $root 'docs') -Filter '*.md' -File |
     ForEach-Object { Join-Path 'docs' $_.Name }
 $destinations = $files | ForEach-Object { Join-Path $guides $_ }

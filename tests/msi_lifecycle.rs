@@ -84,15 +84,25 @@ impl Package {
         cmd
     }
 
-    fn install(&self, modules: Option<&str>) -> Result<()> {
+    fn install(&self, flags: &[&str], expected: &str) -> Result<Value> {
         let mut cmd = self.command("install");
-        if let Some(ids) = modules {
-            cmd.args(["--modules", ids]);
-        }
-        invoke(&mut cmd)?;
+        let result = invoke(cmd.args(flags))?;
+        assert_eq!(result["action"], expected);
         assert_eq!(product_state(&self.code), INSTALLSTATE_DEFAULT);
-        Ok(())
+        Ok(result)
     }
+
+    fn plan(&self) -> Result<Value> {
+        invoke(&mut rsi("plan", &self.path))
+    }
+}
+
+fn msiexec() -> Command {
+    let mut cmd = Command::new(
+        PathBuf::from(env::var_os("SystemRoot").unwrap()).join(r"System32\msiexec.exe"),
+    );
+    cmd.args(["/qn", "/norestart"]);
+    cmd
 }
 
 impl Drop for Package {
@@ -100,6 +110,9 @@ impl Drop for Package {
         // Both signed MSIs still exist if any assertion above the final uninstall fails.
         if product_state(&self.code) != INSTALLSTATE_UNKNOWN {
             let _ = self.command("uninstall").output();
+            if product_state(&self.code) == INSTALLSTATE_DEFAULT {
+                let _ = msiexec().args(["/x", &self.code]).output();
+            }
             if product_state(&self.code) != INSTALLSTATE_UNKNOWN {
                 eprintln!("MSI fixture cleanup failed for {}", self.code);
             }
@@ -143,6 +156,8 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     ]))?;
     fs::write(root.join("payload/README.txt"), "first release")?;
     fs::write(root.join("payload/obsolete.txt"), "only in v1")?;
+    fs::write(root.join("payload/settings.ini"), "default v1")?;
+    invoke(rsi("set", root).args(["/settings/files", r#"["settings.ini"]"#]))?;
     fs::write(root.join("extra.txt"), "optional file")?;
     let modules = json!([
         {"id":"core","name":"기본","required":true,"kind":"local","path":"payload"},
@@ -152,7 +167,8 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     let registry = json!([
         {"key":key,"name":"Version","value":"{version}"},
         {"key":key,"name":"Path","value":"{directory}"},
-        {"key":key,"name":"Label","value":"#한글"}
+        {"key":key,"name":"Label","value":"#한글"},
+        {"key":key,"name":"Preference","value":"default","preserve":true}
     ]);
     invoke(rsi("set", root).arg("/registry").arg(registry.to_string()))?;
     let shortcuts = json!([{"location":"start_menu","name":id,"path":"README.txt"}]);
@@ -163,9 +179,21 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     )?;
     let first = Package::build(root)?;
     fs::write(root.join("payload/README.txt"), "second release")?;
+    fs::write(root.join("payload/settings.ini"), "default v2")?;
     fs::remove_file(root.join("payload/obsolete.txt"))?;
     invoke(rsi("set", root).args(["/app/version", r#""2.0.0""#]))?;
     let second = Package::build(root)?;
+    // Also exercise a predecessor that owns the same files and registry values
+    // without declaring them as settings, as earlier MSI builders did.
+    invoke(rsi("set", root).args(["/app/version", r#""0.9.0""#]))?;
+    invoke(rsi("set", root).args(["/settings/files", "[]"]))?;
+    invoke(rsi("set", root).args(["/registry/3/preserve", "false"]))?;
+    let legacy = Package::build(root)?;
+    let other = root.join("other-key");
+    invoke(rsi("init", &other).args(["--package-format", "msi", "--id", &id, "--name", &id]))?;
+    invoke(rsi("set", &other).args(["/app/version", r#""3.0.0""#]))?;
+    let unrelated = Package::build(&other)?;
+    assert!(first.pin != unrelated.pin);
     assert!(first.pin == second.pin, "signing key changed");
     assert_eq!(first.family, second.family);
     assert_ne!(first.code, second.code);
@@ -173,36 +201,125 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     let readme = dir.join("README.txt");
     let obsolete = dir.join("obsolete.txt");
     let extra = dir.join("extra.txt");
+    let setting = dir.join("settings.ini");
     // Explicit selection must override a default-on feature, including in maintenance mode.
-    first.install(Some("core")).context("first installation")?;
+    assert_eq!(first.plan()?["action"], "install");
+    first
+        .install(&["--modules", "core"], "install")
+        .context("first installation")?;
     let read = |name: &str| hkcu.open_subkey(&key)?.get_value::<String, _>(name);
     assert_eq!(read("Version")?, "1.0.0");
     assert_eq!(PathBuf::from(read("Path")?), dir);
     assert_eq!(read("Label")?, "#한글");
+    assert_eq!(
+        read("Preference").context("install registry setting")?,
+        "default"
+    );
+    assert_eq!(
+        fs::read_to_string(&setting).context("install file setting")?,
+        "default v1"
+    );
     assert!(shortcut.is_file());
     assert_eq!(fs::read_to_string(&readme)?, "first release");
     assert!(obsolete.is_file() && !extra.try_exists()?);
+    assert_eq!(
+        first.plan()?["detection"]["choices"],
+        json!(["repair", "reinstall"])
+    );
+    let rejected = unrelated.command("install").output()?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("signing certificate mismatch"));
+    let prefs = || hkcu.open_subkey_with_flags(&key, winreg::enums::KEY_SET_VALUE);
+    fs::remove_file(&setting)?;
+    prefs()?.delete_value("Preference")?;
     first
-        .install(Some("extra"))
+        .install(&[], "repair")
+        .context("restore missing settings")?;
+    assert_eq!(
+        fs::read_to_string(&setting).context("repair file setting")?,
+        "default v1"
+    );
+    assert_eq!(
+        read("Preference").context("repair registry setting")?,
+        "default"
+    );
+    fs::write(&setting, "current user settings")?;
+    prefs()?.set_value("Preference", &"custom")?;
+    let check = || -> Result<()> {
+        assert_eq!(
+            fs::read_to_string(&setting).context("lost settings.ini")?,
+            "current user settings"
+        );
+        assert_eq!(
+            read("Preference").context("lost preserved registry value")?,
+            "custom"
+        );
+        Ok(())
+    };
+    assert!(
+        !first
+            .command("install")
+            .args(["--modules", "extra"])
+            .output()?
+            .status
+            .success()
+    );
+    first
+        .install(&["--mode", "reinstall", "--modules", "extra"], "reinstall")
         .context("add optional feature")?;
+    check().context("settings after adding extra")?;
     assert_eq!(fs::read_to_string(&extra)?, "optional file");
     fs::remove_file(&readme)?;
     fs::write(&extra, "damaged")?;
+    prefs()?.set_value("Label", &"local change")?;
+    prefs()?.delete_value("Path")?;
     invoke(&mut first.command("repair"))?;
     assert_eq!(fs::read_to_string(&readme)?, "first release");
+    assert_eq!(fs::read_to_string(&extra)?, "damaged");
+    assert_eq!(read("Label")?, "local change");
+    assert_eq!(PathBuf::from(read("Path")?), dir);
+    check().context("settings after repair")?;
+    first.install(&["--mode", "reinstall"], "reinstall")?;
     assert_eq!(fs::read_to_string(&extra)?, "optional file");
+    assert_eq!(read("Label")?, "#한글");
+    check().context("settings after reinstall")?;
     first
-        .install(Some("core"))
+        .install(&["--mode", "reinstall", "--modules", "core"], "reinstall")
         .context("remove optional feature")?;
     assert!(readme.is_file() && !extra.try_exists()?);
 
     // No explicit selection on upgrade: migrate the user's previous deselection.
-    second.install(None).context("major upgrade")?;
+    assert_eq!(second.plan()?["action"], "update");
+    second.install(&[], "update").context("major upgrade")?;
+    check().context("settings after upgrade")?;
     assert_eq!(read("Version")?, "2.0.0");
     assert!(shortcut.is_file());
     assert_eq!(product_state(&first.code), INSTALLSTATE_UNKNOWN);
     assert_eq!(fs::read_to_string(&readme)?, "second release");
     assert!(!obsolete.try_exists()? && !extra.try_exists()?);
+    assert_eq!(first.plan()?["action"], "rollback");
+    assert_eq!(first.plan()?["requires_rollback_consent"], true);
+    assert!(first.plan()?["detection"]["warning"].is_string());
+    assert_eq!(
+        msiexec().arg("/i").arg(&first.path).output()?.status.code(),
+        Some(1603)
+    );
+    assert!(
+        !first
+            .command("install")
+            .args(["--mode", "rollback"])
+            .output()?
+            .status
+            .success()
+    );
+    assert!(
+        !first
+            .command("install")
+            .arg("--accept-rollback")
+            .output()?
+            .status
+            .success()
+    );
     let downgrade = first.command("install").output()?;
     assert!(!downgrade.status.success(), "downgrade was accepted");
     let error: Value = serde_json::from_slice(&downgrade.stderr)?;
@@ -214,10 +331,38 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     assert_eq!(product_state(&first.code), INSTALLSTATE_UNKNOWN);
     assert_eq!(product_state(&second.code), INSTALLSTATE_DEFAULT);
     assert_eq!(fs::read_to_string(&readme)?, "second release");
-    invoke(&mut second.command("uninstall"))?;
+    first
+        .install(&["--mode", "rollback", "--accept-rollback"], "rollback")
+        .context("explicit rollback")?;
+    check().context("settings after rollback")?;
+    let incompatible = legacy
+        .command("install")
+        .args(["--mode", "rollback", "--accept-rollback"])
+        .output()?;
+    assert!(!incompatible.status.success());
+    assert!(String::from_utf8_lossy(&incompatible.stderr).contains("does not preserve"));
+    check().context("settings after blocked incompatible rollback")?;
+    assert!(obsolete.is_file() && !extra.try_exists()?);
+    assert_eq!(read("Version")?, "1.0.0");
+    assert_eq!(fs::read_to_string(&readme)?, "first release");
     assert_eq!(product_state(&second.code), INSTALLSTATE_UNKNOWN);
-    assert!(!dir.try_exists()?, "fixture directory survived uninstall");
+    invoke(&mut first.command("uninstall"))?;
+    assert_eq!(product_state(&first.code), INSTALLSTATE_UNKNOWN);
+    assert!(!readme.try_exists()? && !obsolete.try_exists()?);
+    // Explicit native uninstall still removes MSI-managed defaults. It is a
+    // different operation from updating, reverting or reinstalling a product.
     assert!(!shortcut.try_exists()?);
     assert!(read("Version").is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+    assert!(!dir.try_exists()?);
+    assert!(read("Preference").is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
+
+    legacy.install(&[], "install")?;
+    fs::write(&setting, "current user settings")?;
+    prefs()?.set_value("Preference", &"custom")?;
+    first.install(&[], "update")?;
+    check().context("settings newly protected during upgrade")?;
+    invoke(&mut first.command("uninstall"))?;
+    assert!(!dir.try_exists()? && !shortcut.try_exists()?);
+    assert!(read("Preference").is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
     Ok(())
 }

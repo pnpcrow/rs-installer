@@ -26,6 +26,8 @@ async function run(browser) {
   const btn=action=>page.locator(`[data-action="${action}"]`);
   const click=action=>btn(action).click();
   const bind=path=>page.locator(`[data-bind="${path}"]`);
+  const fresh={installed_version:null,action:'install',choices:['install'],warning:null,modules:['core']};
+  const detected=(directory,detection=fresh)=>receive({type:'result',action:'detect',ok:true,data:{...detection,directory}});
   const screenshot=async name=>{
     if(process.env.RSI_SCREENSHOT_DIR) await page.screenshot({path:process.env.RSI_SCREENSHOT_DIR+'/'+name+'.png'});
   };
@@ -61,7 +63,13 @@ async function run(browser) {
   await click('tab:project');
   await click('insert:registry');
   await bind('registry.0.value').fill('Test');
+  assert.equal(await bind('registry.0.preserve').isChecked(),false);
+  await bind('registry.0.preserve').check();
+  await bind('settings.files').fill('config/settings.json\n\n  config/first,last.ini  ');
+  await click('section:system');
+  await screenshot('settings');
   await click('tab:script');
+  await click('hook:migrateSettings');
   await click('hook:beforeUninstall');
   await screenshot('script');
   const code=page.locator('#code');
@@ -74,6 +82,9 @@ async function run(browser) {
   const draft=await last();
   assert.equal(draft.project.modules[1].kind,'build');
   assert.equal(draft.project.registry[0].value,'Test');
+  assert.equal(draft.project.registry[0].preserve,true);
+  assert.deepEqual(draft.project.settings.files,['config/settings.json','config/first,last.ini']);
+  assert.ok(draft.script.includes('function migrateSettings(ctx)'));
   assert.ok(draft.script.includes('function beforeUninstall'));
   await receive({type:'result',action:'validate',ok:false,message:'검증 실패'});
   await click('tab:design');
@@ -91,17 +102,21 @@ async function run(browser) {
   await click('next');
   assert.equal((await last()).action,'validate');
   await page.setViewportSize({width:820,height:540});
-  await init('wizard',{certificate:'ab'.repeat(32),trusted:false});
+  await init('wizard',{certificate:'ab'.repeat(32),trusted:false,detection:fresh});
   await screenshot('welcome');
   await click('next');
   await screenshot('components');
   await click('next');
   await click('browse');
   await receive({type:'result',action:'browse',ok:true,data:'C:\\Sample App'});
+  assert.deepEqual(await last(),{action:'detect',directory:'C:\\Sample App'});
+  assert.equal(await btn('next').isDisabled(),true);
+  await detected('C:\\Sample App');
   await click('next');
   await screenshot('review');
   await click('next');
-  assert.deepEqual(await last(),{action:'install',directory:'C:\\Sample App',modules:['core'],acceptLicense:false,allowBuild:false});
+  assert.deepEqual(await last(),{action:'install',directory:'C:\\Sample App',modules:['core'],acceptLicense:false,allowBuild:false,
+    mode:'install',accept_rollback:false});
   await receive({type:'progress',percent:42,message:'작업 중'});
   await screenshot('progress');
   await receive({type:'result',action:'install',ok:false,message:'설치 실패'});
@@ -159,10 +174,11 @@ async function run(browser) {
 
   // Old projects have no packaging keys. MSI settings must round-trip without overwriting EXE content.
   const legacy=structuredClone(project);
-  for(const key of ['package_format','scope','msi_ignore_script','services','drivers']) delete legacy[key];
+  for(const key of ['package_format','scope','msi_ignore_script','services','drivers','settings']) delete legacy[key];
   await init('studio',{project:legacy});
   await click('tab:project');
   assert.equal(await bind('package_format').inputValue(),'exe');
+  assert.equal(await bind('settings.files').inputValue(),'');
   assert.equal(await bind('scope').isDisabled(),true);
   assert.equal(await btn('insert:services').isDisabled(),true);
   await bind('package_format').selectOption('msi');
@@ -301,6 +317,194 @@ async function run(browser) {
   await isEnglish();
   await click('next');
   assert.equal((await last()).action,'quit');
+
+  // Same-version repair is locked to installed components. Reinstall can change them.
+  const maintenance=structuredClone(project);
+  maintenance.modules.push({...project.modules[0],id:'extra',name:'설명서',selected:false,required:false});
+  const same={installed_version:'1.0.0',action:'repair',choices:['repair','reinstall'],modules:['core','extra'],warning:null};
+  const older={installed_version:'0.9.0',action:'update',choices:['update'],modules:['core','extra'],warning:null};
+  const newer={installed_version:'2.0.0',action:'rollback',choices:['rollback'],modules:['core','extra'],warning:'Back up first.'};
+  const mode=value=>page.locator(`input[name="mode"][value="${value}"]`);
+  const advance=async count=>{while(count--) await click('next')};
+  await init('wizard',{project:maintenance,detection:same,requested_modules:['core']});
+  assert.equal(await mode('repair').isChecked(),true);
+  await screenshot('repair');
+  await advance(2);
+  assert.equal(await btn('module:1').isChecked(),true);
+  assert.equal(await btn('module:1').isDisabled(),true);
+  await advance(2);
+  assert.equal(await btn('next').textContent(),'복구');
+  await click('next');
+  assert.equal((await last()).mode,'repair');
+  assert.deepEqual((await last()).modules,['core','extra']);
+  await init('wizard',{project:maintenance,detection:same});
+  await mode('reinstall').check();
+  await advance(2);
+  assert.equal(await btn('module:1').isChecked(),true);
+  await click('module:1');
+  await advance(3);
+  assert.deepEqual((await last()).modules,['core']);
+  assert.equal((await last()).mode,'reinstall');
+  await init('wizard',{project:maintenance,detection:same,requested_mode:'reinstall',requested_modules:['core']});
+  assert.equal(await mode('reinstall').isChecked(),true);
+  await advance(2);
+  assert.equal(await btn('module:1').isChecked(),false);
+
+  // Missing-only repair skips license terms, and skips build permission only
+  // when detection explicitly rules out the need to run a source build.
+  const repairSources={...same,modules:english.modules.map(m=>m.id),repair_build_required:false};
+  await init('wizard',{project:english,detection:repairSources});
+  await advance(2);
+  assert.equal(await btn('module:1').isDisabled(),true);
+  await click('previous');
+  assert.equal(await page.locator('.publisher').count(),1);
+  await advance(3);
+  assert.equal(await btn('agree-build').count(),0);
+  assert.equal(await btn('next').textContent(),'Repair');
+  await screenshot('repair-review');
+  await click('next');
+  assert.equal((await last()).mode,'repair');
+  assert.equal((await last()).acceptLicense,false);
+  assert.equal((await last()).allowBuild,false);
+  await receive({type:'result',action:'install',ok:false,message:'Repair failed.'});
+  await click('previous');
+  assert.equal(await btn('next').textContent(),'Repair');
+  for(let i=0;i<4;i++) await click('previous');
+  await mode('reinstall').check();
+  await advance(2);
+  assert.equal(await btn('next').isDisabled(),true);
+  await click('agree-license');
+  await advance(3);
+  assert.equal(await btn('next').isDisabled(),true);
+  await click('agree-build');
+  await click('next');
+  assert.equal((await last()).mode,'reinstall');
+  assert.equal((await last()).acceptLicense,true);
+  assert.equal((await last()).allowBuild,true);
+
+  // Re-detection can change what needs restoring, or restore the full install flow.
+  await init('wizard',{project:english,detection:repairSources});
+  await advance(3);
+  await click('browse');
+  await receive({type:'result',action:'browse',ok:true,data:'D:\\Missing'});
+  await detected('D:\\Missing',{...repairSources,repair_build_required:true});
+  await advance(5);
+  assert.equal(await btn('next').textContent(),'Repair');
+  assert.equal(await btn('next').isDisabled(),true);
+  await click('agree-build');
+  await click('next');
+  assert.equal((await last()).mode,'repair');
+  assert.equal((await last()).acceptLicense,false);
+  assert.equal((await last()).allowBuild,true);
+  await init('wizard',{project:english,detection:repairSources});
+  await click('browse');
+  await receive({type:'result',action:'browse',ok:true,data:'D:\\Empty'});
+  await detected('D:\\Empty');
+  await click('next');
+  assert.equal(await btn('next').isDisabled(),true);
+  assert.equal(await btn('agree-license').isChecked(),false);
+
+  // Even a license-only project must still gate any build through the dialog.
+  const licenseOnly=structuredClone(english);
+  licenseOnly.steps=licenseOnly.steps.filter(s=>['license','install','finish'].includes(s.kind));
+  await init('wizard',{project:licenseOnly,detection:{...same,modules:repairSources.modules}});
+  assert.equal(await btn('next').textContent(),'Repair');
+  await mode('reinstall').check();
+  assert.equal(await btn('next').textContent(),'Next');
+  await mode('repair').check();
+  await click('next');
+  assert.equal(await accept.isDisabled(),true);
+  await click('agree-build');
+  await accept.click();
+  await page.waitForSelector('#progress');
+  assert.equal((await last()).acceptLicense,false);
+  assert.equal((await last()).allowBuild,true);
+  await init('wizard',{project:licenseOnly,detection:repairSources});
+  await click('next');
+  assert.equal(await page.locator('#prompt').count(),0);
+  assert.equal((await last()).allowBuild,false);
+  assert.equal((await last()).acceptLicense,false);
+
+  // A typed folder must finish detection before advancing. Ignore stale responses.
+  await init('wizard',{project:maintenance,detection:fresh});
+  await advance(2);
+  const location=page.locator('#location');
+  await location.fill('D:\\A');
+  assert.equal(await btn('next').isDisabled(),true);
+  await page.waitForFunction(()=>messages.at(-1).directory==='D:\\A');
+  await location.fill('D:\\B');
+  await detected('D:\\A',newer);
+  assert.deepEqual(await last(),{action:'detect',directory:'D:\\B'});
+  assert.equal(await btn('next').isDisabled(),true);
+  await receive({type:'result',action:'detect',ok:false,message:'서명자를 확인하세요.'});
+  assert.match(await page.locator('#detection').innerText(),/서명자/);
+  assert.equal(await btn('next').isDisabled(),true);
+  await click('detect');
+  await detected('D:\\B',older);
+  await click('next');
+  assert.equal(await mode('update').isChecked(),true);
+  await screenshot('update');
+  await advance(2);
+  assert.equal(await btn('module:1').isChecked(),true);
+  await advance(2);
+  assert.match(await page.locator('.review').innerText(),/업데이트/);
+  assert.equal(await btn('next').textContent(),'업데이트');
+  await click('next');
+  assert.equal((await last()).directory,'D:\\B');
+  assert.equal((await last()).mode,'update');
+  assert.equal((await last()).accept_rollback,false);
+
+  // Rollback acknowledgements belong to one destination only, even without a review page.
+  const compact=structuredClone(maintenance);
+  compact.steps=compact.steps.filter(s=>['directory','install','finish'].includes(s.kind));
+  await init('wizard',{project:compact,detection:newer});
+  await screenshot('rollback');
+  assert.match(await page.locator('.rollback-warning').innerText(),/마이그레이션/);
+  assert.equal(await btn('next').isDisabled(),true);
+  await click('browse');
+  await receive({type:'result',action:'browse',ok:true,data:'D:\\Other'});
+  await receive({type:'result',action:'detect',ok:false,message:'기존 설치와 충돌합니다.'});
+  await accept.click();
+  assert.equal(await btn('next').isDisabled(),true);
+  assert.match(await page.locator('.detected').innerText(),/C:\\Programs/);
+  await click('agree-rollback');
+  await click('next');
+  await click('browse');
+  await receive({type:'result',action:'browse',ok:true,data:'D:\\Newer'});
+  await detected('D:\\Newer',{...newer,installed_version:'3.0.0'});
+  await click('next');
+  assert.equal(await btn('agree-rollback').isChecked(),false);
+  assert.equal(await btn('next').isDisabled(),true);
+  await click('agree-rollback');
+  await advance(2);
+  assert.equal((await last()).mode,'rollback');
+  assert.equal((await last()).accept_rollback,true);
+  assert.equal((await last()).directory,'D:\\Newer');
+
+  // A rollback also needs the author's license and explicit source build consent.
+  const rollback={...newer,modules:english.modules.map(m=>m.id)};
+  await init('wizard',{project:english,detection:rollback,certificate:'ab'.repeat(32),trusted:true});
+  await isEnglish();
+  await screenshot('rollback-en');
+  await page.setViewportSize({width:680,height:470});
+  await screenshot('rollback-small');
+  assert.ok(await page.locator('.wizard section').evaluate(el=>el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight));
+  await page.setViewportSize({width:820,height:540});
+  assert.match(await page.locator('.rollback-warning').innerText(),/cannot be restored/);
+  await click('agree-rollback');
+  await advance(2);
+  assert.equal(await btn('next').isDisabled(),true);
+  await click('agree-license');
+  await advance(3);
+  assert.equal(await btn('next').isDisabled(),true);
+  await isEnglish();
+  await screenshot('rollback-review');
+  await click('agree-build');
+  await click('next');
+  assert.equal((await last()).mode,'rollback');
+  assert.equal((await last()).acceptLicense,true);
+  assert.equal((await last()).allowBuild,true);
+  assert.equal((await last()).accept_rollback,true);
   assert.deepEqual(errors,[]);
 }
 

@@ -36,6 +36,7 @@ pub enum Hook {
     BeforeInstall,
     AfterModule,
     AfterInstall,
+    MigrateSettings,
     BeforeUninstall,
 }
 #[derive(Deserialize)]
@@ -44,6 +45,13 @@ pub struct Event(pub String, pub String, pub String);
 /// One realm per installation. JS can only return requests, never open host files itself.
 pub struct Hooks(Context);
 impl Hooks {
+    pub fn has_migration(&mut self) -> Result<bool> {
+        Ok(self
+            .0
+            .eval(Source::from_bytes("typeof migrateSettings === 'function'"))
+            .map_err(|e| anyhow!("migrateSettings: {e}"))?
+            .to_boolean())
+    }
     pub fn new(text: &str) -> Result<Self> {
         let mut ctx = Context::default();
         let limits = ctx.runtime_limits_mut();
@@ -61,6 +69,7 @@ impl Hooks {
             Hook::BeforeInstall => "beforeInstall",
             Hook::AfterModule => "afterModule",
             Hook::AfterInstall => "afterInstall",
+            Hook::MigrateSettings => "migrateSettings",
             Hook::BeforeUninstall => "beforeUninstall",
         };
         let arg = serde_json::to_string(&ctx.to_string())?;

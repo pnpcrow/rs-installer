@@ -127,6 +127,9 @@ fn define(
 pub(super) fn feature(id: &str) -> String {
     identifier("M", id)
 }
+pub(super) fn registry_feature(key: &str, name: &str) -> String {
+    identifier("R", &format!("{key}\0{name}"))
+}
 pub(super) fn component(p: &Project, path: &str) -> Uuid {
     Uuid::new_v5(
         &family(p),
@@ -216,7 +219,11 @@ pub(super) fn populate(
         ],
         row!["INSTALLLEVEL", "1"],
         row!["ARPNOMODIFY", "1"],
-        row!["SecureCustomProperties", "RSI_OLDER;RSI_NEWER"],
+        row!["RsiMaintenance", "1"],
+        row![
+            "SecureCustomProperties",
+            "RSI_OLDER;RSI_NEWER;RSI_FRESH;RSI_UPDATE_FROM;RSI_ROLLBACK_FROM;RSI_ACCEPT_ROLLBACK"
+        ],
     ];
     if machine {
         props.push(row!["ALLUSERS", "1"]);
@@ -243,7 +250,7 @@ pub(super) fn populate(
                 app.version.as_str(),
                 N,
                 N,
-                2,
+                1,
                 N,
                 "RSI_NEWER"
             ],
@@ -251,8 +258,12 @@ pub(super) fn populate(
     )?;
     let mut conditions = vec![
         row![
-            "Installed OR NOT RSI_NEWER",
+            "NOT RSI_NEWER OR (RSI_ROLLBACK_FROM = RSI_NEWER AND RSI_ACCEPT_ROLLBACK = \"1\")",
             "A newer version of this product is already installed."
+        ],
+        row![
+            "(NOT RSI_FRESH OR (NOT Installed AND NOT RSI_OLDER AND NOT RSI_NEWER)) AND (NOT RSI_UPDATE_FROM OR RSI_UPDATE_FROM = RSI_OLDER) AND (NOT RSI_ROLLBACK_FROM OR RSI_ROLLBACK_FROM = RSI_NEWER)",
+            "The installed version changed. Run setup again."
         ],
         row!["VersionNT64", "This package requires 64-bit Windows."],
         row![
@@ -296,18 +307,30 @@ pub(super) fn populate(
             }
         }
     }
+    let settings = p
+        .settings
+        .files
+        .iter()
+        .map(|v| relative(v, false).map(|path| key(&path)))
+        .collect::<Result<BTreeSet<_>>>()?;
     for (n, (path, file)) in files.iter().enumerate() {
         let cid = identifier("C", path);
         let dir = dirs.dir(file.dest.parent().unwrap());
+        // Use a stable key path so MSI can repair missing settings and keep
+        // existing ones via the NeverOverwrite component attribute.
+        let preserve = settings.contains(path);
         components.push(row![
             cid.clone(),
             component(p, path),
             dir,
-            256,
+            if preserve { 256 | 128 } else { 256 },
             N,
             file.file_id.clone()
         ]);
-        if let Some(m) = &file.module {
+        if preserve {
+            // Removing an optional feature must never remove a user's settings.
+            associations.insert(("RsiBase".into(), cid.clone()));
+        } else if let Some(m) = &file.module {
             for owner in &owners[m] {
                 associations.insert((owner.clone(), cid.clone()));
             }
@@ -364,7 +387,7 @@ pub(super) fn populate(
         if value.starts_with('#') {
             value.insert(0, '#');
         }
-        regs.push((r.key.clone(), r.name.clone(), value));
+        regs.push((r.key.clone(), r.name.clone(), value, r.preserve));
     }
     let mut services = Rows::new();
     let mut controls = Rows::new();
@@ -440,11 +463,11 @@ pub(super) fn populate(
             search.push(row![prop.as_str(), sig.clone()]);
             locator.push(row![sig, 2, reg.as_str(), value, 18]);
         }
-        conditions.push(row![format!("(NOT RSIT{i} AND NOT RSII{i}) OR ((Installed OR RSI_OLDER) AND RSIT{i} = \"#16\" AND RSIO{i} = \"{upgrade}\" AND RSII{i} AND (RSII{i} ~= RSIQ{i} OR RSII{i} ~= RSIE{i}))"),
+        conditions.push(row![format!("(NOT RSIT{i} AND NOT RSII{i}) OR ((Installed OR RSI_OLDER OR RSI_NEWER) AND RSIT{i} = \"#16\" AND RSIO{i} = \"{upgrade}\" AND RSII{i} AND (RSII{i} ~= RSIQ{i} OR RSII{i} ~= RSIE{i}))"),
             format!("Service {} already exists. Choose a different service name.",s.name)]);
     }
-    for (key, name, value) in regs {
-        let id = identifier("R", &format!("{key}\0{name}"));
+    for (key, name, value, preserve) in regs {
+        let id = registry_feature(&key, &name);
         let cid = format!("C{id}");
         registry.push(row![
             id.clone(),
@@ -458,11 +481,19 @@ pub(super) fn populate(
             cid.clone(),
             component(p, &id),
             "RsiInstallDir",
-            260,
+            if preserve { 260 | 128 } else { 260 },
             N,
-            id
+            id.clone()
         ]);
-        associations.insert(("RsiBase".into(), cid));
+        if preserve {
+            associations.insert(("RsiBase".into(), cid));
+        } else {
+            // Ordinary values are replaceable during reinstall and update.
+            // Giving each its own hidden feature lets a repair request only
+            // missing values without rewriting an entire registry hive.
+            features.push(row![id.clone(), N, N, N, 0, 1, N, 24]);
+            associations.insert((id, cid));
+        }
     }
     table(
         "LaunchCondition",
@@ -544,7 +575,6 @@ pub(super) fn populate(
         ("MigrateFeatureStates", 1200),
         ("InstallValidate", 1400),
         ("InstallInitialize", 1500),
-        ("RemoveExistingProducts", 1501),
         ("ProcessComponents", 1600),
         ("UnpublishFeatures", 1800),
         ("RemoveRegistryValues", 2600),
@@ -560,6 +590,13 @@ pub(super) fn populate(
         ("PublishProduct", 6400),
         ("InstallFinalize", 6600),
     ];
+    if !settings.is_empty() || p.registry.iter().any(|r| r.preserve) {
+        // Register the new product as a client of protected components before
+        // the old one is removed. Both changes remain in the MSI transaction.
+        seq.extend([("InstallExecute", 6500), ("RemoveExistingProducts", 6550)]);
+    } else {
+        seq.push(("RemoveExistingProducts", 1501));
+    }
     if !p.services.is_empty() {
         seq.extend([
             ("AppSearch", 50),

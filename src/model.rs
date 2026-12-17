@@ -76,6 +76,8 @@ pub struct Project {
     pub services: Vec<Service>,
     #[serde(default)]
     pub drivers: Vec<crate::driver::Driver>,
+    #[serde(default)]
+    pub settings: Settings,
     #[serde(default = "korean")]
     #[schemars(schema_with = "language_schema")]
     pub wizard_language: String,
@@ -216,6 +218,17 @@ pub struct Registry {
     pub key: String,
     pub name: String,
     pub value: String,
+    /// Keep an existing user preference, supplying the default only if missing.
+    #[serde(default)]
+    pub preserve: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// Installed relative file paths to preserve during maintenance.
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 pub const RECEIPT: &str = ".rsi-receipt.json";
@@ -307,6 +320,14 @@ impl Project {
         semver::Version::parse(&self.app.version)
             .context("app.version must use SemVer, e.g. 1.0.0")?;
         relative(&self.app.install_dir, false)?;
+        let mut settings = HashSet::new();
+        for name in &self.settings.files {
+            let path = relative(name, false)?;
+            ensure!(
+                settings.insert(path.to_string_lossy().to_lowercase()),
+                "duplicate settings path: {name}"
+            );
+        }
         relative(&self.script, false)?;
         ensure!(self.script.ends_with(".js"), "script must be a .js file");
         let t = &self.theme;

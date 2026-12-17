@@ -10,6 +10,7 @@
 | `package_format`, `scope` | 기본값 `exe`, `user`. [MSI](msi.md)는 `user`와 `machine` 지원. `init`에서 `--package-format`, `--scope`로 지정 |
 | `services`, `drivers` | 모든 사용자용 MSI의 [Win32 서비스](msi.md)와 [제조사 드라이버](drivers.md) 배열 |
 | `msi_ignore_script` | 사용자 지정 JS를 MSI에서 제외하는 데 동의하면 `true`. 기본값 `false` |
+| `settings.files` | [유지할 설정 파일](maintenance.md)의 설치 후 상대 경로 배열. 예시 `["config/preferences.json", "settings.ini"]` |
 | `app` | 고유한 `id`, 표시용 `name`, SemVer `version`, `publisher`, `description`, 기본 설치 하위 폴더 `install_dir` |
 | `wizard_language` | 기본 마법사 UI에 사용할 `ko` 또는 `en` |
 | `theme` | `accent`, `background`, `foreground`, `sidebar`는 #RRGGBB, `layout`은 `sidebar`·`top`·`minimal`, `radius`는 0–40, `font`는 설치 PC의 글꼴 |
@@ -19,7 +20,7 @@
 | `script` | UTF-8 JavaScript 파일. 기본값은 `hooks.js` |
 | `register_uninstaller` | Windows 설치된 앱 목록에 등록. 기본값은 `true` |
 | `shortcuts` | 예시 항목 `{"location":"start_menu","name":"Notes","path":"bin/notes.exe"}`. `desktop`도 지원 |
-| `registry` | 현재 사용자 HKCU 또는 모든 사용자용 MSI의 HKLM 문자열 값. 예시 항목 `{"key":"Software\\Example\\Notes","name":"Location","value":"{directory}"}` |
+| `registry` | 현재 사용자 HKCU 또는 모든 사용자용 MSI의 HKLM 문자열 값. 유지할 설정 예시 `{"key":"Software\\Example\\Notes","name":"Theme","value":"light","preserve":true}` |
 
 단계는 `welcome`, `license`, `components`, `directory`, `review`, `custom`, `install`, `finish` 중에서 선택합니다. `custom`은 여러 개 둘 수 있습니다. 최소 한 개의 사전 단계 뒤에 `install`과 `finish`를 순서대로 둡니다. `license.body`에 사용권 전문을 넣으면 동의가 필요합니다. 문구에 `{name}`, `{version}`, `{publisher}`, `{description}`, `{directory}`를 쓸 수 있습니다. 레지스트리 값에서는 이름, 버전, 설치 경로를 지원합니다.
 
@@ -42,9 +43,9 @@
 | `rsi prefetch <폴더 또는 EXE>` | 선택한 원격 입력만 검증해 캐시에 저장 |
 | `rsi build <폴더>` | 단일 EXE 또는 MSI를 작성하고 서명. 검증이 끝난 결과만 dist에 게시 |
 | `rsi verify <EXE·MSI>` | 설치 파일 서명, 내장 프로젝트, 파일 SHA-256 확인 |
-| `rsi install <EXE·MSI>` | EXE 마법사 또는 Windows Installer 실행. `--silent`로 UI 생략 |
+| `rsi install <EXE·MSI>` | [설치 버전 감지](maintenance.md). `--mode install|update|repair|reinstall|rollback`으로 작업 지정. 무인 롤백 시 `--accept-rollback` 필수 |
 | `rsi audit <설치경로>` | EXE 설치 기록과 비교한 `healthy`, `missing`, `changed` 확인. 자동화에서는 `healthy` 값을 검사 |
-| `rsi repair <EXE·MSI>` | EXE는 설치 기록에 따라 복구, MSI는 강제 복구 |
+| `rsi repair <EXE·MSI>` | 같은 버전의 누락 파일·설정 복구. 수정된 프로그램 파일도 교체하려면 `install --mode reinstall` |
 | `rsi uninstall <EXE·MSI>` | EXE는 변경 파일을 남김. MSI는 수정한 관리 파일도 삭제할 수 있음 |
 | `rsi driver <폴더 또는 설치한 MSI> <id>` | INF·CAT 검증과 계획 출력. 관리자 권한에서 `--apply`로 적용 |
 
@@ -53,9 +54,9 @@
 생성한 설치 EXE 자체도 `install`, `repair`, `uninstall`, `plan`, `verify`, `prefetch`를 지원합니다. 이때 EXE 경로 인수는 생략합니다. Windows GUI 실행 파일의 종료 코드와 출력을 수집할 때는 프로세스가 끝날 때까지 기다리고 출력을 리디렉션하거나 `rsi.exe`로 호출하세요. [MSI 명령과 옵션](msi.md)은 별도로 설명합니다.
 
 - `--modules a,b`는 기본 선택을 대체합니다. 필수 요소와 전이 의존성은 항상 추가합니다. 복구·제거는 설치 기록에 따릅니다.
-- `--dir 폴더`는 설치 경로를 지정합니다. 기본 경로를 변경한 경우 복구와 제거에도 같은 경로를 전달하세요.
+- `--dir 폴더`는 설치 경로를 지정합니다. 생략하면 등록된 설치 경로나 기본 경로를 조회합니다. Windows에 등록하지 않은 사용자 지정 경로는 다시 지정하세요.
 - `--var key=value` 형식의 키는 영문자·숫자로 시작하는 ASCII 식별자여야 합니다. 예를 들어 `--var channel=beta`를 전달하면 `ctx.variables.channel`에서 읽습니다. 여러 번 지정할 수 있고 설치 기록에 저장되므로 비밀값을 전달하지 마세요.
-- `--accept-license`, `--allow-build`는 무인 실행에서 동의를 명시합니다. 소스 빌드를 포함한 복구에도 빌드 동의가 필요합니다. `--cache 폴더`, `--offline`은 원격 모듈의 캐시 사용을 제어합니다.
+- `--accept-license`, `--allow-build`는 무인 실행에서 동의를 명시합니다. 리페어는 기존 약관 동의를 유지합니다. 소스 빌드를 다시 실행하는 경우 빌드 동의가 필요합니다. `--cache 폴더`, `--offline`은 원격 모듈의 캐시 사용을 제어합니다.
 - `--certificate-sha256`으로 배포자 인증서를 고정하고 `--require-trusted`로 로컬 신뢰 검사도 요구합니다. [인증서 운영](signing.md) 지침을 확인하세요.
 
 ### PowerShell 7 예제
@@ -76,6 +77,7 @@ function afterInstall(ctx) {
   });
 }
 '@ | & $rsi script .\demo --write
+'{"settings":{"files":["settings.ini"]}}' | & $rsi apply .\demo
 & $rsi validate .\demo
 ```
 
@@ -88,8 +90,9 @@ function afterInstall(ctx) {
 | `beforeInstall(ctx)` | 설치·복구 사전 검사 후 |
 | `afterModule(ctx)` | 선택한 모듈 하나를 임시 폴더에 준비한 뒤, 의존성 순서대로 호출 |
 | `afterInstall(ctx)` | 모든 파일 준비 후, 설치 경로에 반영하기 전 |
+| `migrateSettings(ctx)` | 업데이트 시 `afterInstall` 이후, 설치 폴더 반영 전. [설정 변환 예제](maintenance.md) |
 | `beforeUninstall(ctx)` | 기존 파일을 제거하기 전. 파일 생성 불가 |
 
-`ctx`에는 `app`, `directory`, `modules`(ID 배열), `module`(현재 ID 또는 null), `os`, `arch`, `language`, `variables`, `upgrading`, `repairing`이 있습니다. `log(text)`는 진행 로그를 남깁니다. `writeFile(relativePath, text)`와 `writeIni(relativePath, sections)`는 임시 폴더에 UTF-8 파일을 만들고 관리 목록에 포함합니다. 기존 파일과 중복되는 경로는 거부합니다.
+`ctx`에는 `app`, `directory`, `modules`(ID 배열), `module`(현재 ID 또는 null), `os`, `arch`, `language`, `variables`, `operation`, `previousVersion`, `settingsVersion`, `upgrading`, `repairing`이 있습니다. `log(text)`는 진행 로그를 남깁니다. `writeFile(relativePath, text)`와 `writeIni(relativePath, sections)`는 임시 폴더에 UTF-8 파일을 만들고 관리 목록에 포함합니다. 설정 변환 단계에서 선언한 기본 설정 파일을 교체할 수 있습니다. 다른 훅에서는 중복 경로를 거부합니다. 복구할 파일이 없으면 설치 훅은 실행되지 않습니다.
 
 Node.js의 `require`, 브라우저 DOM, 셸, 호스트 파일 시스템 API를 제공하지 않습니다. 반복 횟수·재귀 깊이·출력 크기를 제한합니다. JavaScript 엔진 자체는 강한 격리 경계가 아니므로 신뢰하는 프로젝트만 사용하세요.

@@ -1,0 +1,122 @@
+//! Query Windows Installer without triggering repair, advertising or elevation.
+use crate::{
+    engine::{self, Detection},
+    model::Project,
+};
+use anyhow::Result;
+use std::path::PathBuf;
+
+pub(super) struct Installed {
+    pub code: String,
+    pub version: String,
+    pub modules: Vec<String>,
+    pub cached: PathBuf,
+}
+
+pub(super) fn describe(project: &Project, installed: Option<&Installed>) -> Result<Detection> {
+    let version = installed.map(|v| v.version.clone());
+    let modules = installed.map(|v| v.modules.clone()).unwrap_or_default();
+    engine::detection(project, version, modules)
+}
+
+pub fn detect(project: &Project) -> Result<Detection> {
+    describe(project, lookup(project)?.as_ref())
+}
+
+#[cfg(not(windows))]
+pub(super) fn lookup(_: &Project) -> Result<Option<Installed>> {
+    anyhow::bail!("Windows Installer is required")
+}
+
+#[cfg(windows)]
+pub(super) fn lookup(p: &Project) -> Result<Option<Installed>> {
+    use super::{family, guid, tables::feature, version_product};
+    use crate::model::Scope;
+    use anyhow::{Context, ensure};
+    use windows_sys::Win32::{
+        Foundation::ERROR_NO_MORE_ITEMS,
+        System::ApplicationInstallationAndServicing::{
+            INSTALLPROPERTY_ASSIGNMENTTYPE, INSTALLPROPERTY_LOCALPACKAGE,
+            INSTALLPROPERTY_VERSIONSTRING, INSTALLSTATE_ABSENT, INSTALLSTATE_DEFAULT,
+            INSTALLSTATE_LOCAL, INSTALLSTATE_UNKNOWN, MsiEnumRelatedProductsW, MsiGetProductInfoW,
+            MsiQueryFeatureStateW, MsiQueryProductStateW,
+        },
+    };
+
+    let wide = |s: String| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let upgrade = wide(guid(family(p)));
+    // Product codes are exactly 38 UTF-16 characters plus a terminator.
+    let related = |index: u32| -> Result<Option<[u16; 39]>> {
+        let mut code = [0; 39];
+        // SAFETY: upgrade is terminated and code is a full GUID buffer.
+        let result =
+            unsafe { MsiEnumRelatedProductsW(upgrade.as_ptr(), 0, index, code.as_mut_ptr()) };
+        if result == ERROR_NO_MORE_ITEMS {
+            return Ok(None);
+        }
+        ensure!(
+            result == 0 && code[38] == 0,
+            "cannot enumerate related MSI products ({result})"
+        );
+        Ok(Some(code))
+    };
+    let Some(code) = related(0)? else {
+        return Ok(None);
+    };
+    ensure!(
+        related(1)?.is_none(),
+        "multiple related MSI products are registered"
+    );
+    // SAFETY: code is a NUL-terminated GUID from MsiEnumRelatedProductsW.
+    let state = unsafe { MsiQueryProductStateW(code.as_ptr()) };
+    ensure!(
+        state == INSTALLSTATE_DEFAULT,
+        "related MSI is not fully installed ({state})"
+    );
+    let property = |name: *const u16| -> Result<String> {
+        let mut value = [0u16; 32768];
+        let mut len = value.len() as u32;
+        // SAFETY: all names below are static MSI constants. len is the buffer size in WCHARs.
+        let result =
+            unsafe { MsiGetProductInfoW(code.as_ptr(), name, value.as_mut_ptr(), &mut len) };
+        ensure!(
+            result == 0 && len > 0 && (len as usize) < value.len(),
+            "cannot read installed MSI information ({result})"
+        );
+        String::from_utf16(&value[..len as usize]).context("invalid installed MSI information")
+    };
+    let version = property(INSTALLPROPERTY_VERSIONSTRING)?;
+    let expected = guid(version_product(p, &version));
+    ensure!(
+        String::from_utf16(&code[..38])?.eq_ignore_ascii_case(&expected),
+        "unexpected related MSI ProductCode"
+    );
+    let scope = if p.scope == Scope::Machine { "1" } else { "0" };
+    ensure!(
+        property(INSTALLPROPERTY_ASSIGNMENTTYPE)? == scope,
+        "installed MSI scope mismatch"
+    );
+    let cached = PathBuf::from(property(INSTALLPROPERTY_LOCALPACKAGE)?);
+    let mut modules = Vec::new();
+    for module in &p.modules {
+        let id = wide(feature(&module.id));
+        // SAFETY: both identifiers are terminated and remain live through the query.
+        let state = unsafe { MsiQueryFeatureStateW(code.as_ptr(), id.as_ptr()) };
+        match state {
+            INSTALLSTATE_LOCAL => modules.push(module.id.clone()),
+            INSTALLSTATE_ABSENT => {}
+            // New features have no previous selection to carry over.
+            INSTALLSTATE_UNKNOWN if version != p.app.version => {}
+            _ => anyhow::bail!(
+                "cannot determine installed feature state for {} ({state})",
+                module.id
+            ),
+        }
+    }
+    Ok(Some(Installed {
+        code: expected,
+        version,
+        modules,
+        cached,
+    }))
+}

@@ -1,3 +1,4 @@
+mod app_process;
 mod driver;
 mod engine;
 mod hooks;
@@ -171,10 +172,16 @@ fn edit(root: &Path, patch: impl FnOnce(&mut Value) -> Result<()>) -> Result<Val
     Ok(json!(updated.project))
 }
 
+// The app that launched an update may close its end of the pipe at any time.
+// A lost console must not unwind the transaction or interrupt cleanup.
+fn diagnostic(message: std::fmt::Arguments<'_>) {
+    let _ = writeln!(io::stderr().lock(), "{message}");
+}
+
 fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Result<Value> {
     let mut report = |percent: u8, msg: &str| -> Result<()> {
         let item = json!({"percent":percent,"message":msg});
-        eprintln!("{item}");
+        diagnostic(format_args!("{item}"));
         if let Some(f) = log {
             writeln!(f, "{item}")?;
         }
@@ -377,7 +384,7 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 .as_ref()
                 .unwrap_or(&bundle.source.project.wizard_language)
                 == "en";
-            if !opts.silent {
+            if !opts.silent && !opts.autoupdate {
                 if op == Operation::Install {
                     return ui::wizard(bundle, opts, cli.log);
                 }
@@ -410,7 +417,7 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 }
             }
             let result = engine::run(bundle, op, opts.clone(), &mut report)?;
-            if !opts.silent {
+            if !opts.silent && !opts.autoupdate {
                 ui::notice(if english {
                     "Operation completed."
                 } else {
@@ -425,11 +432,27 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
 fn main() {
     let exe = env::current_exe().expect("current executable");
     let setup = package::is_setup(&exe).unwrap_or(false);
-    let cli = Cli::parse();
+    // The generated installer also accepts "setup.exe --autoupdate ..." without
+    // the install verb. Preserve explicit subcommands, e.g. plan --autoupdate.
+    let cli = Cli::try_parse().unwrap_or_else(|err| {
+        if setup
+            && err.kind() == clap::error::ErrorKind::UnknownArgument
+            && env::args_os()
+                .skip(1)
+                .take_while(|a| a != "--")
+                .any(|a| a == "--autoupdate")
+        {
+            let mut args: Vec<_> = env::args_os().collect();
+            args.insert(1, "install".into());
+            Cli::parse_from(args)
+        } else {
+            err.exit()
+        }
+    });
     let compact = cli.json;
     let notify = (!setup && cli.command.is_none())
         || setup
-            && !env::args_os().any(|a| a == "--silent")
+            && !env::args_os().any(|a| a == "--silent" || a == "--autoupdate")
             && matches!(
                 cli.command,
                 None | Some(
@@ -458,12 +481,12 @@ fn main() {
         let _ = writeln!(f, "{value}");
     }
     if failed {
-        eprintln!("{value}");
+        diagnostic(format_args!("{value}"));
         std::process::exit(1);
     }
     if compact {
-        println!("{value}")
+        let _ = writeln!(io::stdout().lock(), "{value}");
     } else {
-        println!("{value:#}")
+        let _ = writeln!(io::stdout().lock(), "{value:#}");
     }
 }

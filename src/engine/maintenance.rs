@@ -77,6 +77,15 @@ pub fn select_operation(
     detected: &Detection,
 ) -> Result<Operation> {
     use Operation::*;
+    if opts.autoupdate {
+        ensure!(
+            requested == Install
+                && detected.action == Update
+                && opts.mode.is_none_or(|op| op == Update)
+                && !opts.accept_rollback,
+            "--autoupdate requires an installed app and a newer version"
+        );
+    }
     let action = if requested == Install {
         opts.mode.unwrap_or(detected.action)
     } else {

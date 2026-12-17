@@ -78,6 +78,8 @@ pub struct Project {
     pub drivers: Vec<crate::driver::Driver>,
     #[serde(default)]
     pub settings: Settings,
+    #[serde(default)]
+    pub autoupdate: AutoUpdate,
     #[serde(default = "korean")]
     #[schemars(schema_with = "language_schema")]
     pub wizard_language: String,
@@ -100,6 +102,32 @@ pub struct Project {
     #[serde(default)]
     pub requirements: Requirements,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutoUpdate {
+    /// Installed EXE path relative to the application directory. Empty uses an EXE shortcut or a unique EXE.
+    pub executable: String,
+    /// Literal arguments, without shell parsing.
+    pub args: Vec<String>,
+    /// Non-empty text requires explicit confirmation before updating.
+    pub notice: String,
+    #[schemars(range(min = 1, max = 120))]
+    pub timeout_secs: u32,
+    /// Allow forced termination after the graceful shutdown deadline.
+    pub force_close: bool,
+}
+impl Default for AutoUpdate {
+    fn default() -> Self {
+        Self {
+            executable: String::new(),
+            args: vec![],
+            notice: String::new(),
+            timeout_secs: 15,
+            force_close: false,
+        }
+    }
+}
+
 fn korean() -> String {
     "ko".into()
 }
@@ -328,6 +356,34 @@ impl Project {
                 "duplicate settings path: {name}"
             );
         }
+        let auto = &self.autoupdate;
+        if !auto.executable.is_empty() {
+            let exe = relative(&auto.executable, false)?
+                .to_string_lossy()
+                .to_lowercase();
+            ensure!(
+                exe.ends_with(".exe") && !settings.contains(&exe),
+                "autoupdate.executable must be an installed .exe outside settings"
+            );
+        }
+        ensure!(
+            (1..=120).contains(&auto.timeout_secs),
+            "autoupdate.timeout_secs must be 1..120"
+        );
+        ensure!(
+            !auto.notice.contains('\0') && auto.notice.encode_utf16().count() <= 4096,
+            "invalid autoupdate.notice (maximum 4096 UTF-16 units)"
+        );
+        ensure!(
+            auto.args.iter().all(|a| !a.contains('\0'))
+                && auto
+                    .args
+                    .iter()
+                    .map(|a| a.encode_utf16().count() + 3)
+                    .sum::<usize>()
+                    <= 15000,
+            "invalid or too long autoupdate.args"
+        );
         relative(&self.script, false)?;
         ensure!(self.script.ends_with(".js"), "script must be a .js file");
         let t = &self.theme;

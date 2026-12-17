@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+mod autoupdate;
 mod maintenance;
 mod settings;
 pub use maintenance::{Detection, Operation, detect_exe, detection, directory, select_operation};
@@ -49,6 +50,9 @@ pub struct Options {
     pub allow_build: bool,
     #[arg(long)]
     pub silent: bool,
+    /// Update a previous EXE installation unattended, then restart the app (install/plan only)
+    #[arg(long)]
+    pub autoupdate: bool,
     /// Choose a compatible operation. Default is detection by installed version.
     #[arg(long, value_enum)]
     pub mode: Option<Operation>,
@@ -149,10 +153,16 @@ struct LegacyProtection {
     registry: Vec<(String, String)>,
 }
 fn save_receipt(path: &Path, r: &Receipt, legacy: bool) -> Result<()> {
-    if !legacy {
-        return save_json(path, r);
-    }
+    // Launch policy always comes from the incoming signed package. Omit it
+    // from receipts so cached pre-0.4 uninstallers can still parse them.
     let mut out = serde_json::to_value(r)?;
+    out["project"]
+        .as_object_mut()
+        .context("invalid receipt")?
+        .remove("autoupdate");
+    if !legacy {
+        return save_json(path, &out);
+    }
     let keys = r
         .project
         .registry
@@ -209,11 +219,21 @@ fn check_requirements(project: &Project, parent: &Path) -> Result<()> {
 
 pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
     let dir = directory(p, opts.dir.as_deref())?;
-    let detected = if p.package_format == model::PackageFormat::Msi {
+    let (detected, previous) = if p.package_format == model::PackageFormat::Msi {
         crate::native_msi::check_options(opts)?;
-        crate::native_msi::detect(p)?
+        (crate::native_msi::detect(p)?, None)
     } else {
-        detect_exe(p, &dir, cert)?
+        maintenance::inspect(p, &dir, cert)?
+    };
+    let auto = if opts.autoupdate {
+        select_operation(Operation::Install, opts, &detected)?;
+        Some(autoupdate::plan(
+            p,
+            &dir,
+            previous.as_ref().context("missing installation")?,
+        )?)
+    } else {
+        None
     };
     let action = opts.mode.unwrap_or(detected.action);
     ensure!(
@@ -237,11 +257,16 @@ pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
         "runs_script":p.package_format==model::PackageFormat::Exe && (action!=Operation::Repair || detected.missing_files!=Some(0)),
         "driver_application":"separate",
         "modules":modules,"requirements":p.requirements,"requires_build_consent":build,
-        "requires_license":action!=Operation::Repair && p.steps.iter().any(|s|s.kind=="license"),"shortcuts":p.shortcuts,"registry":p.registry,
+        "autoupdate":auto,
+        "requires_license":action!=Operation::Repair && autoupdate::requires_license(p, previous.as_ref(), opts.autoupdate),"shortcuts":p.shortcuts,"registry":p.registry,
         "register_uninstaller":p.register_uninstaller}),
     )
 }
 pub fn prefetch(p: &Project, opts: &Options, report: &mut Report) -> Result<Value> {
+    ensure!(
+        !opts.autoupdate,
+        "--autoupdate is for install and plan only"
+    );
     ensure!(!opts.offline, "prefetch cannot be combined with --offline");
     let cache = opts.cache.clone().unwrap_or(model::cache()?);
     let mut fetched = Vec::new();
@@ -404,11 +429,14 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
         ensure!(
             op == Operation::Repair
                 || opts.accept_license
-                || !p.steps.iter().any(|s| s.kind == "license"),
+                || !autoupdate::requires_license(&p, previous.as_ref(), opts.autoupdate),
             "사용권 계약에 동의해야 합니다 (--accept-license)."
         );
         fs::create_dir_all(parent)?;
         check_requirements(&p, parent)?;
+    }
+    if opts.autoupdate {
+        autoupdate::confirm(&p, opts.silent, lang)?;
     }
     report(2, tr("설치 환경 확인 완료", "System checks passed"))?;
     let stage = tempfile::Builder::new()
@@ -421,12 +449,13 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
             .unwrap_or(&r.project.app.version)
     });
     let mut ctx = json!({"app":p.app,"directory":dir,"modules":ids,"module":null,"os":env::consts::OS,
-        "arch":env::consts::ARCH,"upgrading":op==Operation::Update,"operation":op,
+        "arch":env::consts::ARCH,"upgrading":op==Operation::Update,"operation":op,"autoupdate":opts.autoupdate,
         "previousVersion":detected.installed_version,"settingsVersion":settings_version,
         "repairing":op==Operation::Repair,"variables":variables,"language":lang});
     let mut files = BTreeMap::new();
     let mut outputs = BTreeMap::new();
     let mut migrated = BTreeMap::new();
+    let mut closed = None;
     if uninstall {
         let mut hooks = Hooks::new(&bundle.source.script)?;
         apply_events(hooks.call(Hook::BeforeUninstall, &ctx)?, None, 5, report)?;
@@ -469,8 +498,22 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
             Ok(())
         })?;
         if op == Operation::Update {
+            let old = previous.as_ref().context("missing previous version")?;
+            if opts.autoupdate {
+                report(86, tr("앱 종료 준비 중", "Preparing to close the app"))?;
+                // An app may save settings in response to WM_CLOSE. Migrate
+                // those final values only after the old processes have exited.
+                closed = Some(autoupdate::shutdown(
+                    &p,
+                    &dir,
+                    old,
+                    stage.path(),
+                    &files,
+                    &outputs,
+                )?);
+            }
             migrated = settings::Migration {
-                old: previous.as_ref().context("missing previous version")?,
+                old,
                 directory: &dir,
                 stage: stage.path(),
                 files: &files,
@@ -511,6 +554,7 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
         files.keys().map(|n| settings::key(n)).collect();
     let mut repaired = Vec::new();
     let mut refreshed = BTreeMap::new();
+    let restart = closed.map(autoupdate::Closed::verify).transpose()?;
     if let Some(old) = &previous {
         for (name, old_hash) in &old.files {
             let path = under(&dir, name)?;
@@ -661,11 +705,17 @@ pub fn run(mut bundle: Bundle, op: Operation, opts: Options, report: &mut Report
             let _ = fs::remove_dir(&dir);
         }
     }
+    let auto = restart
+        .map(|job| job.launch(&dir, &p.autoupdate.args))
+        .transpose()
+        .context(
+            "업데이트는 완료했지만 앱을 다시 실행하지 못했습니다. Update committed, restart failed",
+        )?;
     let _ = report(100, tr("완료", "Done"));
     Ok(
         json!({"directory":dir,"modules":ids,"installed_files":installed_files,"preserved":preserved,
         "repaired":repaired,"migrated":migrated.keys().collect::<Vec<_>>(),
         "action":op,"previous_version":detected.installed_version,"version":p.app.version,
-        "warning":detected.warning,"uninstalled":uninstall}),
+        "warning":detected.warning,"uninstalled":uninstall, "autoupdate":auto}),
     )
 }

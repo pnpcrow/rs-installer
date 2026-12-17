@@ -196,6 +196,10 @@ fn msiexec() -> Result<PathBuf> {
 
 pub fn check_options(opts: &Options) -> Result<()> {
     ensure!(
+        !opts.autoupdate,
+        "--autoupdate requires a generated setup EXE"
+    );
+    ensure!(
         opts.dir.is_none()
             && opts.variables.is_empty()
             && opts.language.is_none()

@@ -8,6 +8,34 @@ const script = fs.readFileSync('templates/hooks.js','utf8');
 const read = file => fs.readFileSync('ui/'+file,'utf8');
 const html = read('index.html').replace('<!--STYLE-->',()=>read('studio.css')).replace('/*SCRIPT*/',()=>read('studio.js'));
 
+// Set RSI_TEST_CLI to a built rsi.exe for a native serialization check. No
+// packages are built or installed, and the fixture contains no signing keys.
+function checkAutoUpdateCLI(saved) {
+  const cli=process.env.RSI_TEST_CLI;
+  if(!cli) return;
+  const {execFileSync}=require('node:child_process');
+  const {join,resolve}=require('node:path');
+  const root=fs.mkdtempSync(join(require('node:os').tmpdir(),'rsi-studio-'));
+  const payload=join(root,'payload');
+  const run=(action,input)=>JSON.parse(execFileSync(resolve(cli),['--json',action,root],{input,encoding:'utf8'}));
+  try {
+    fs.mkdirSync(payload);
+    fs.writeFileSync(join(payload,'README.txt'),'Studio');
+    fs.writeFileSync(join(root,'hooks.js'),script);
+    fs.writeFileSync(join(root,'installer.json'),JSON.stringify(saved));
+    assert.deepEqual(run('get').autoupdate,saved.autoupdate);
+    assert.equal(run('apply','{"autoupdate":null}').autoupdate.timeout_secs,15);
+    const updated=run('apply',JSON.stringify({autoupdate:saved.autoupdate}));
+    assert.deepEqual(updated.autoupdate,saved.autoupdate);
+    assert.deepEqual(run('get').autoupdate,saved.autoupdate);
+    console.log('Studio to CLI autoupdate round trip passed');
+  } finally {
+    for(const name of ['installer.json','hooks.js','payload/README.txt']) fs.rmSync(join(root,name),{force:true});
+    fs.rmdirSync(payload);
+    fs.rmdirSync(root);
+  }
+}
+
 async function run(browser) {
   const page = await browser.newPage({viewport:{width:1376,height:860}});
   const errors = [];
@@ -174,11 +202,13 @@ async function run(browser) {
 
   // Old projects have no packaging keys. MSI settings must round-trip without overwriting EXE content.
   const legacy=structuredClone(project);
-  for(const key of ['package_format','scope','msi_ignore_script','services','drivers','settings']) delete legacy[key];
+  for(const key of ['package_format','scope','msi_ignore_script','services','drivers','settings','autoupdate']) delete legacy[key];
   await init('studio',{project:legacy});
   await click('tab:project');
   assert.equal(await bind('package_format').inputValue(),'exe');
   assert.equal(await bind('settings.files').inputValue(),'');
+  assert.equal(await bind('autoupdate.timeout_secs').inputValue(),'15');
+  assert.equal(await bind('autoupdate.force_close').isChecked(),false);
   assert.equal(await bind('scope').isDisabled(),true);
   assert.equal(await btn('insert:services').isDisabled(),true);
   await bind('package_format').selectOption('msi');
@@ -230,6 +260,7 @@ async function run(browser) {
   assert.equal(msi.project.package_format,'msi');
   assert.equal(msi.project.scope,'machine');
   assert.equal(msi.project.msi_ignore_script,true);
+  assert.deepEqual(msi.project.autoupdate,{executable:'',args:[],notice:'',timeout_secs:15,force_close:false});
   assert.equal(msi.script,script);
   assert.deepEqual(msi.project.steps,project.steps);
   assert.deepEqual(msi.project.services,[{
@@ -252,6 +283,81 @@ async function run(browser) {
   await click('redo');
   await bind('package_format').selectOption('exe');
   assert.equal(await bind('scope').inputValue(),'user');
+  await page.setViewportSize({width:1376,height:860});
+
+  // setup.exe --autoupdate is configured at authoring time. MSI preserves the
+  // signed options in the project without offering to run them during setup.
+  const auto=structuredClone(legacy);
+  auto.app.id='dev.example.notes';
+  auto.app.name=auto.app.install_dir='Notes';
+  auto.shortcuts=[
+    {name:'Notes Tools',path:'bin/tools.exe',location:'desktop'},
+    {name:'Notes',path:'bin/Notes.EXE',location:'start_menu'}
+  ];
+  await init('studio',{project:auto,root:'C:\\Projects\\Notes'});
+  await click('tab:project');
+  await click('section:autoupdate');
+  const autoField=key=>bind('autoupdate.'+key);
+  const timeout=autoField('timeout_secs');
+  assert.match(await autoField('executable').getAttribute('placeholder'),/bin\/Notes\.EXE/);
+  await bind('shortcuts.1.path').fill('guide.txt');
+  assert.match(await autoField('executable').getAttribute('placeholder'),/bin\/tools\.exe/);
+  await bind('shortcuts.1.path').fill('bin/Notes.EXE');
+  const settings={
+    executable:'bin/Notes.EXE',args:['--workspace','Project Files, 2026','--restore'],
+    notice:'업데이트 후 편집기가 다시 시작됩니다.\n작업을 저장한 뒤 계속하세요.',
+    timeout_secs:30,force_close:true
+  };
+  await autoField('executable').fill(settings.executable);
+  await autoField('args').fill(settings.args.join('\n')+'\n');
+  await autoField('notice').fill(settings.notice);
+  const countMessages=()=>page.evaluate(()=>messages.length);
+  const beforeInvalid=await countMessages();
+  for(const value of ['','0','121','2.5']) {
+    await timeout.fill(value);
+    assert.equal(await timeout.evaluate(input=>input.checkValidity()),false);
+    await click('save');
+    assert.equal(await countMessages(),beforeInvalid);
+  }
+  await bind('package_format').selectOption('msi');
+  assert.equal(await bind('package_format').inputValue(),'exe');
+  for(const value of ['1','120','30']) {
+    await timeout.fill(value);
+    assert.equal(await timeout.evaluate(input=>input.checkValidity()),true);
+  }
+  await autoField('force_close').check();
+  await page.setViewportSize({width:1280,height:650});
+  await click('section:autoupdate');
+  assert.match(await page.locator('#autoupdate .warning').innerText(),/저장하지 않은 작업/);
+  await screenshot('autoupdate');
+  await click('save');
+  const savedAuto=(await last()).project;
+  assert.deepEqual(savedAuto.autoupdate,settings);
+  checkAutoUpdateCLI(savedAuto);
+  await receive({type:'result',action:'save',ok:true});
+  await init('studio',{project:savedAuto,root:'C:\\Projects\\Notes'});
+  await click('tab:project');
+  await bind('package_format').selectOption('msi');
+  assert.match(await page.locator('#msi-issues').innerText(),/자동 업데이트/);
+  for(const key of Object.keys(settings)) assert.equal(await autoField(key).isDisabled(),true);
+  await page.setViewportSize({width:1024,height:650});
+  await click('section:autoupdate');
+  assert.ok(await page.locator('.project-sheet').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await screenshot('autoupdate-msi');
+  await click('validate');
+  assert.deepEqual((await last()).project.autoupdate,settings);
+  await receive({type:'result',action:'validate',ok:true});
+  await bind('package_format').selectOption('exe');
+  assert.equal(await autoField('notice').inputValue(),settings.notice);
+  assert.equal(await autoField('args').inputValue(),settings.args.join('\n'));
+  await autoField('force_close').uncheck();
+  await click('undo');
+  assert.equal(await autoField('force_close').isChecked(),true);
+  await click('tab:json');
+  assert.deepEqual(JSON.parse(await code.inputValue()).autoupdate,settings);
+  await click('build');
+  assert.deepEqual((await last()).project.autoupdate,settings);
+  await receive({type:'result',action:'build',ok:true});
   await page.setViewportSize({width:1376,height:860});
 
   // Explain unsupported EXE-only options without removing any user-authored data.

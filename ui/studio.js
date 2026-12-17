@@ -624,12 +624,14 @@ function field(path,label,type='text',hint='',choices={},disabled=false) {
   if(type==='select') input=`<select ${attr}>${Object.entries(choices).map(([key,label])=>
     `<option value="${h(key)}" ${key===val?'selected':''}>${h(label)}</option>`).join('')}</select>`;
   else if(type==='area') input=`<textarea ${attr} rows="4" placeholder="${h(hint)}">\n${h(val)}</textarea>`;
-  else if(type==='paths') input=`<textarea ${attr} data-paths="1" rows="3" placeholder="${h(hint)}" spellcheck="false">\n${h(val.join('\n'))}</textarea>`;
+  else if(type==='paths'||type==='args') input=`<textarea ${attr} data-lines="${type}" rows="${type==='args'?4:3}" placeholder="${h(hint)}" spellcheck="false">\n${h(val.join('\n'))}</textarea>`;
+  else if(type==='number') input=`<input ${attr} type="number" min="${choices.min??0}"
+    ${choices.max!=null?`max="${choices.max}"`:''} ${choices.required?'required':''} value="${h(val)}">`;
   else if(type==='color') input=`<span class="swatch"><input type="color" ${attr} value="${color(val,palette[k])}">
     <input type="text" ${attr} value="${h(val)}" maxlength="7" spellcheck="false"></span>`;
   else if(type==='range') input=`<span class="row"><input type="range" min="0" max="40" ${attr} value="${h(val)}">
     <output>${h(val)} px</output></span>`;
-  else input=`<input ${attr} type="${type==='number'?'number':'text'}" ${type==='number'?'min="0"':''}
+  else input=`<input ${attr} type="text"
     ${type==='list'?'data-list="1"':''} value="${h(type==='list'?val.join(', '):val)}" placeholder="${h(hint)}" spellcheck="false">`;
   return `<label class="field">${h(label)}${input}</label>`;
 }
@@ -663,11 +665,13 @@ function addRow(path,label,renderRow) {
   return `<div class="row"><h3>${label}</h3><div class="spacer"></div>${button('insert:'+path,'plus','추가')}</div>
     <div class="records">${project[path].map((_,i)=>`<div class="record">${renderRow(`${path}.${i}.`)}${button('delete:'+path+':'+i,'trash','','삭제','danger')}</div>`).join('')}</div>`;
 }
+const autoUpdateDefaults={executable:'',args:[],notice:'',timeout_secs:15,force_close:false};
 const projectSections={
-  package:'패키지 형식', 'app-settings':'제품 정보', system:'Windows 설정', settings:'설정 유지', services:'시스템 서비스', drivers:'PnP 드라이버'
+  package:'패키지 형식', 'app-settings':'제품 정보', system:'Windows 설정', settings:'설정 유지',
+  autoupdate:'자동 업데이트', services:'시스템 서비스', drivers:'PnP 드라이버'
 };
 function projectNav() {
-  const icons={package:'modules','app-settings':'welcome',system:'project',settings:'refresh',services:'services',drivers:'drivers'};
+  const icons={package:'modules','app-settings':'welcome',system:'project',settings:'refresh',autoupdate:'install',services:'services',drivers:'drivers'};
   return `<nav class="navigator project-nav">
     <div class="heading"><strong>프로젝트 설정</strong></div>
     <div class="nav-list">${Object.entries(projectSections).map(([id,label])=>
@@ -694,6 +698,9 @@ function info(text,warning=false) {
 }
 function msiIssues() {
   const issues=[];
+  const {executable,args,notice,timeout_secs,force_close}=project.autoupdate;
+  if(executable || args.length || notice || timeout_secs!==autoUpdateDefaults.timeout_secs || force_close)
+    issues.push('자동 업데이트 설정은 프로젝트에 유지되며 MSI에서는 적용되지 않습니다.');
   if(project.app.id.toLowerCase()==='my-app') issues.push('기본 제품 ID를 고유한 값으로 변경하세요. 같은 ID와 설치 범위로 만든 다른 MSI가 업그레이드 대상이 됩니다.');
   if(project.modules.some(m=>m.kind!=='local')) issues.push('모듈에서 원격 다운로드와 소스 빌드 항목을 제거하거나 로컬 파일로 바꾸세요.');
   if(project.steps.some(s=>s.kind==='license')) issues.push('EXE 디자인에서 사용권 계약 단계를 제거하거나 EXE로 빌드하세요.');
@@ -748,6 +755,32 @@ function maintenanceSettings() {
       'EXE 업데이트에서 설정을 변환하려면 스크립트에 migrateSettings(ctx)를 추가하세요. 롤백해도 변환 전의 설정은 복원되지 않습니다.'}</small>
   </section>`;
 }
+function restartHint() {
+  const shortcuts=project.shortcuts.filter(s=>/\.exe$/i.test(s.path));
+  const target=shortcuts.find(s=>s.location==='start_menu')??shortcuts[0];
+  return target?'자동 선택 · '+target.path:'자동 선택 또는 직접 입력 (bin/app.exe)';
+}
+function autoUpdateSettings() {
+  const msi=isMsi();
+  return `<section id="autoupdate">
+    <div class="row">${icon('install',20)}<h2>${projectSections.autoupdate}</h2><div class="spacer"></div><code>setup.exe --autoupdate</code></div>
+    ${msi?`<div class="row">${info('자동 업데이트는 EXE 전용입니다. MSI에서는 아래 설정을 사용하지 않습니다.',true)}
+      ${button('jump:package','up','형식 설정')}</div>`:
+      info('설치 마법사를 건너뜁니다. 현재 사용자 세션에서 설치 기록으로 확인된 앱 프로세스에 종료를 요청하고, 업데이트 후 지정한 앱을 다시 실행합니다.')}
+    ${field('autoupdate.executable','다시 실행할 EXE · 설치 폴더 기준 상대 경로','text',restartHint(),{},msi)}
+    <small>비워 두면 시작 메뉴, 바탕 화면 순서로 EXE 바로 가기를 찾습니다. 바로 가기가 없으면 설치된 EXE가 하나일 때만 자동 선택합니다.</small>
+    <div class="cols">
+      ${field('autoupdate.args','실행 인수 · 한 줄에 하나씩','args','--workspace\nMy Projects',{},msi)}
+      ${field('autoupdate.notice','중요 공지 · 입력 시 사용자 확인 필요','area','예) 업데이트를 시작하기 전에 작업을 저장하세요.',{},msi)}
+    </div>
+    <small>공지는 설치 파일에 서명할 때 함께 포함됩니다. 비워 두면 공지 확인 없이 진행합니다.</small>
+    <div class="cols stop-options">
+      ${field('autoupdate.timeout_secs','정상 종료 대기 시간 (초) · 1~120','number','',{min:1,max:120,required:true},msi)}
+      ${field('autoupdate.force_close','대기 시간 초과 시 앱 강제 종료','bool','',{},msi)}
+    </div>
+    ${info('강제 종료하면 저장하지 않은 작업이 사라질 수 있습니다. 선택하지 않으면 앱이 제시간에 종료되지 않을 때 업데이트를 중단합니다.',true)}
+  </section>`;
+}
 function serviceRow(p,service) {
   return `<div class="cols">${field(p+'name','서비스 이름','text','NotesWorker')+field(p+'display_name','표시 이름','text','Notes Worker')}</div>
     ${field(p+'path','설치 폴더 기준 서비스 실행 파일','text','bin/worker.exe')}
@@ -778,7 +811,7 @@ function machineSettings(path,title,help,row) {
 }
 function projectEditor() {
   return `${projectNav()}<div class="sheet project-sheet"><div class="form">
-    ${packageOptions()+appSettings()+windowsSettings()+maintenanceSettings()}
+    ${packageOptions()+appSettings()+windowsSettings()+maintenanceSettings()+autoUpdateSettings()}
     ${machineSettings('services','서비스','필수 로컬 모듈에 포함된 x64 Windows 서비스 실행 파일을 지정하세요. 일반 데스크톱 앱은 서비스로 사용할 수 없습니다.',serviceRow)}
     ${machineSettings('drivers','드라이버','프로젝트 안의 전용 폴더에 INF와 CAT를 함께 넣으세요. MSI는 해당 폴더 전체를 배포합니다. 드라이버 저장소 등록은 관리자 권한으로 CLI에서 별도 적용하세요.',driverRow)}
   </div></div>`;
@@ -1199,9 +1232,14 @@ document.addEventListener('input',e=>{
   const path=el.dataset.bind;
   if(!path) return;
   const [obj,key]=ref(path);
-  const value=el.dataset.paths?el.value.split('\n').map(s=>s.trim()).filter(Boolean):
+  const value=el.dataset.lines==='args'?el.value.split('\n').filter(s=>s.trim()):
+    el.dataset.lines==='paths'?el.value.split('\n').map(s=>s.trim()).filter(Boolean):
     el.dataset.list?el.value.split(',').map(s=>s.trim()).filter(Boolean):
     ['range','number'].includes(el.type)?Number(el.value):el.type==='checkbox'?el.checked:el.value;
+  if(key==='package_format' && value==='msi' && $('#autoupdate input:invalid')) {
+    el.value='exe';
+    return $('#autoupdate input:invalid').reportValidity();
+  }
   if((key==='scope'&&value==='user') || (key==='package_format'&&value==='exe')) {
     if(project.services?.length || project.drivers?.length) {
       el.value=obj[key];
@@ -1219,6 +1257,7 @@ document.addEventListener('input',e=>{
     else group.firstElementChild.value=color(value,palette[key]);
   }
   if(path==='app.name') $('.file').textContent=value;
+  if(path.startsWith('shortcuts.')) $('[data-bind="autoupdate.executable"]').placeholder=restartHint();
   if(key==='name'&&tab==='modules') $('.nav-item.selected strong').textContent=value;
   if(key==='depends') {
     document.querySelectorAll('.dependency-list button').forEach(btn=>{
@@ -1304,6 +1343,7 @@ window.receive = data => {
     project=data.project;
     project.settings??={};
     project.settings.files??=[];
+    if(host.mode==='studio') project.autoupdate={...autoUpdateDefaults,...project.autoupdate};
     document.documentElement.lang=host.mode==='wizard'?language():'ko';
     const partial=project.app.install_dir.replaceAll('/','\\');
     if (partial && host.directory?.endsWith(partial)) host.base=host.directory.slice(0,-partial.length);

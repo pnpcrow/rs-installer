@@ -1,0 +1,345 @@
+//! Close verified executables belonging to the old installation only after
+//! staging succeeds. The new signed payload determines the sole restart target.
+use super::*;
+use crate::app_process;
+use std::{
+    io::{Read, Seek, SeekFrom},
+    process::{Command, Stdio},
+};
+
+pub(super) fn requires_license(p: &Project, previous: Option<&Receipt>, auto: bool) -> bool {
+    let Some(license) = p.steps.iter().find(|s| s.kind == "license") else {
+        return false;
+    };
+    // A new or changed agreement still requires explicit consent.
+    !auto
+        || !previous.is_some_and(|r| {
+            r.project
+                .steps
+                .iter()
+                .any(|s| s.kind == "license" && s.title == license.title && s.body == license.body)
+        })
+}
+
+pub(super) fn confirm(p: &Project, silent: bool, lang: &str) -> Result<()> {
+    app_process::check_session()?;
+    let notice = p.autoupdate.notice.trim();
+    if !notice.is_empty() {
+        ensure!(
+            !silent,
+            "This update requires confirmation. Run --autoupdate without --silent."
+        );
+        let prompt = if lang == "en" {
+            "Close the app, update and restart?"
+        } else {
+            "앱을 종료하고 업데이트한 후 다시 실행할까요?"
+        };
+        ensure!(
+            crate::ui::confirm(&format!(
+                "{} {}\n\n{notice}\n\n{prompt}",
+                p.app.name, p.app.version
+            )),
+            "Update cancelled"
+        );
+    }
+    Ok(())
+}
+
+fn is_exe(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".exe")
+}
+
+fn configured(p: &Project) -> Option<&str> {
+    if !p.autoupdate.executable.is_empty() {
+        return Some(&p.autoupdate.executable);
+    }
+    ["start_menu", "desktop"].into_iter().find_map(|location| {
+        p.shortcuts
+            .iter()
+            .find(|s| s.location == location && is_exe(&s.path))
+            .map(|s| s.path.as_str())
+    })
+}
+
+fn entry<'a>(p: &Project, outputs: &'a BTreeMap<String, Vec<String>>) -> Result<&'a str> {
+    let settings = settings::paths(p);
+    let mut candidates = outputs
+        .values()
+        .flatten()
+        .map(String::as_str)
+        .filter(|s| is_exe(s) && !settings.contains(&settings::key(s)));
+    if let Some(name) = configured(p) {
+        return candidates
+            .find(|s| settings::key(s) == settings::key(name))
+            .with_context(|| format!("Restart EXE is not a selected module file: {name}"));
+    }
+    let name = candidates
+        .next()
+        .context("No EXE to restart. Set autoupdate.executable")?;
+    ensure!(
+        candidates.next().is_none(),
+        "Multiple executables. Set autoupdate.executable"
+    );
+    Ok(name)
+}
+
+// Keep verified paths stable until we finish enumerating/stopping the app.
+// The updater does not accept process names, arbitrary executable paths or PIDs.
+#[derive(Default)]
+struct Installed {
+    paths: Vec<PathBuf>,
+    #[cfg(windows)]
+    locks: Vec<File>,
+}
+
+impl Installed {
+    fn load(dir: &Path, old: &Receipt) -> Result<Self> {
+        let mut result = Self::default();
+        let settings = settings::paths(&old.project);
+        #[cfg(windows)]
+        let mut directories = std::collections::BTreeSet::new();
+        for (name, expected) in &old.files {
+            if !is_exe(name) || settings.contains(&settings::key(name)) {
+                continue;
+            }
+            let path = under(dir, name)?;
+            if !path.try_exists()? {
+                continue;
+            }
+            #[cfg(windows)]
+            {
+                let parents: Vec<_> = path
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|d| d.file_name().is_some())
+                    .collect();
+                for parent in parents.into_iter().rev() {
+                    if directories.insert(parent.to_owned()) {
+                        result.locks.push(crate::locked::lock(parent, true)?);
+                    }
+                }
+                result.locks.push(crate::locked::lock(&path, false)?);
+            }
+            ensure!(
+                digest(&path)? == *expected,
+                "Installed executable changed: {name}"
+            );
+            result.paths.push(path);
+        }
+        Ok(result)
+    }
+}
+
+pub(super) fn plan(p: &Project, dir: &Path, old: &Receipt) -> Result<Value> {
+    app_process::check_session()?;
+    let installed = Installed::load(dir, old)?;
+    let running = app_process::running(&installed.paths)?;
+    // A single executable may be determined only after extraction (e.g. OTA).
+    Ok(
+        json!({"executable":configured(p), "running_pids":running, "notice":p.autoupdate.notice,
+        "requires_confirmation":!p.autoupdate.notice.trim().is_empty(),
+        "timeout_secs":p.autoupdate.timeout_secs, "force_close":p.autoupdate.force_close}),
+    )
+}
+
+fn check_image(path: &Path) -> Result<()> {
+    let mut f = File::open(path)?;
+    let mut header = [0; 64];
+    f.read_exact(&mut header)?;
+    let offset = u32::from_le_bytes(header[60..64].try_into()?) as u64;
+    f.seek(SeekFrom::Start(offset))?;
+    let mut pe = [0; 24];
+    f.read_exact(&mut pe)?;
+    // IMAGE_FILE_EXECUTABLE_IMAGE and not IMAGE_FILE_DLL.
+    ensure!(
+        &header[..2] == b"MZ" && &pe[..4] == b"PE\0\0" && pe[22] & 2 != 0 && pe[23] & 0x20 == 0,
+        "Invalid restart executable"
+    );
+    Ok(())
+}
+
+pub(super) struct Restart {
+    name: String,
+    hash: String,
+    closed: Vec<u32>,
+}
+
+pub(super) struct Closed {
+    installed: Installed,
+    restart: Restart,
+}
+
+impl Closed {
+    // A watchdog could have started the old program while preferences were
+    // being migrated. Release file locks only when ready for replacement.
+    pub(super) fn verify(self) -> Result<Restart> {
+        ensure!(
+            app_process::running(&self.installed.paths)?.is_empty(),
+            "The app restarted during the update. Close it and try again."
+        );
+        Ok(self.restart)
+    }
+}
+
+pub(super) fn shutdown(
+    p: &Project,
+    dir: &Path,
+    old: &Receipt,
+    stage: &Path,
+    files: &BTreeMap<String, String>,
+    outputs: &BTreeMap<String, Vec<String>>,
+) -> Result<Closed> {
+    let name = entry(p, outputs)?;
+    let hash = files
+        .get(name)
+        .context("missing staged restart executable")?
+        .clone();
+    check_image(&under(stage, name)?).context("Cannot restart this payload")?;
+
+    // Detect conflicts before asking the app to close. The transaction repeats
+    // the checks when replacing files, including changes made during shutdown.
+    let managed: BTreeMap<_, _> = old
+        .files
+        .iter()
+        .map(|(k, v)| (settings::key(k), v))
+        .collect();
+    let protected = settings::paths(p);
+    for file in files.keys() {
+        let path = under(dir, file)?;
+        let key = settings::key(file);
+        if !path.try_exists()? {
+            continue;
+        }
+        ensure!(path.is_file(), "File collision: {file}");
+        if !protected.contains(&key) {
+            let expected = managed
+                .get(&key)
+                .with_context(|| format!("Unmanaged file: {file}"))?;
+            ensure!(digest(&path)? == **expected, "Modified file: {file}");
+        }
+    }
+    let installed = Installed::load(dir, old)?;
+    let auto = &p.autoupdate;
+    let closed = app_process::shutdown(&installed.paths, auto.timeout_secs, auto.force_close)?;
+    Ok(Closed {
+        installed,
+        restart: Restart {
+            name: name.to_owned(),
+            hash,
+            closed,
+        },
+    })
+}
+
+impl Restart {
+    pub(super) fn launch(self, dir: &Path, args: &[String]) -> Result<Value> {
+        let exe = under(dir, &self.name)?;
+        let cwd = exe.parent().context("missing app folder")?;
+        #[cfg(windows)]
+        let _parents = crate::locked::parents(cwd)?;
+        #[cfg(windows)]
+        let _locked = crate::locked::lock(&exe, false)?;
+        ensure!(digest(&exe)? == self.hash, "Restart executable changed");
+        let child = Command::new(&exe)
+            .current_dir(cwd)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("Cannot start {}", exe.display()))?;
+        // Do not wait for a desktop application to exit.
+        let pid = child.id();
+        drop(child);
+        Ok(json!({"executable":self.name,"closed_pids":self.closed,"restarted":true,"pid":pid}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template() -> Project {
+        serde_json::from_str(crate::project::TEMPLATE).unwrap()
+    }
+
+    #[test]
+    fn restart_is_an_unambiguous_module_file() {
+        let mut p = template();
+        let mut outputs = BTreeMap::from([(
+            "app".into(),
+            vec!["bin/Main.EXE".into(), "README.txt".into()],
+        )]);
+        assert_eq!(entry(&p, &outputs).unwrap(), "bin/Main.EXE");
+        outputs.insert("helper".into(), vec!["helper.exe".into()]);
+        assert!(entry(&p, &outputs).is_err());
+        for (location, path) in [("desktop", "helper.exe"), ("start_menu", r"bin\main.exe")] {
+            p.shortcuts.push(model::Shortcut {
+                name: "Notes".into(),
+                location: location.into(),
+                path: path.into(),
+            });
+        }
+        assert_eq!(entry(&p, &outputs).unwrap(), "bin/Main.EXE");
+        p.autoupdate.executable = "helper.exe".into();
+        assert_eq!(entry(&p, &outputs).unwrap(), "helper.exe");
+        p.settings.files = vec!["HELPER.exe".into()];
+        assert!(entry(&p, &outputs).is_err());
+        assert!(p.validate().is_err());
+        p.autoupdate.executable = "unmanaged.exe".into();
+        assert!(entry(&p, &outputs).is_err());
+    }
+
+    #[test]
+    fn legacy_defaults_and_invalid_policy() {
+        let mut legacy = json!(template());
+        legacy.as_object_mut().unwrap().remove("autoupdate");
+        let mut p: Project = serde_json::from_value(legacy).unwrap();
+        assert!(!p.autoupdate.force_close && p.autoupdate.notice.is_empty());
+        assert_eq!(p.autoupdate.timeout_secs, 15);
+        assert!(p.validate().is_ok());
+        for invalid in [
+            "../app.exe",
+            "C:/app.exe",
+            "app.exe:extra.exe",
+            "run.cmd",
+            "x\0.exe",
+        ] {
+            p.autoupdate.executable = invalid.into();
+            assert!(p.validate().is_err(), "{invalid:?}");
+        }
+        p.autoupdate.executable.clear();
+        for invalid in [0, 121] {
+            p.autoupdate.timeout_secs = invalid;
+            assert!(p.validate().is_err());
+        }
+        p.autoupdate.timeout_secs = 120;
+        p.autoupdate.args = vec!["--title".into(), "공백 포함".into()];
+        assert!(p.validate().is_ok());
+        p.autoupdate.args.push("\0".into());
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn consent_is_carried_only_for_unchanged_license_and_automatic_update() {
+        let mut p = template();
+        p.steps.insert(
+            1,
+            model::Step {
+                kind: "license".into(),
+                title: "Terms".into(),
+                body: "First agreement".into(),
+                next: String::new(),
+            },
+        );
+        let previous: Receipt = serde_json::from_value(json!({
+            "project":p,"modules":[],"files":{},"certificate":"test","package":"test"
+        }))
+        .unwrap();
+        assert!(requires_license(&p, None, true));
+        assert!(requires_license(&p, Some(&previous), false));
+        assert!(!requires_license(&p, Some(&previous), true));
+        p.steps[1].body.push_str(" and new terms");
+        assert!(requires_license(&p, Some(&previous), true));
+    }
+}

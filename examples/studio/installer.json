@@ -1,10 +1,11 @@
 {
   "format": 1,
+  "autoupdate": { "executable": "rsi.exe" },
   "wizard_language": "ko",
   "app": {
     "id": "dev.pnpcrow.rs-installer",
     "name": "RS Installer Studio",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "publisher": "pnpcrow",
     "description": "그래픽 편집기와 명령줄 도구로 설치 프로젝트를 만들고 서명된 Windows 설치 파일을 빌드하세요.",
     "install_dir": "RS Installer Studio"

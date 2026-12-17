@@ -241,7 +241,7 @@ mod platform {
             }
             for key in &self.cleanup {
                 if let Err(err) = remove_if_empty(key) {
-                    eprintln!("Cannot remove empty HKCU\\{key}: {err}");
+                    crate::diagnostic(format_args!("Cannot remove empty HKCU\\{key}: {err}"));
                 }
             }
         }
@@ -251,10 +251,10 @@ mod platform {
         fn drop(&mut self) {
             for entry in self.writes.iter().rev() {
                 if let Err(err) = entry.restore() {
-                    eprintln!(
+                    crate::diagnostic(format_args!(
                         "Registry rollback HKCU\\{} [{}]: {err}",
                         entry.key, entry.name
-                    );
+                    ));
                 }
             }
         }

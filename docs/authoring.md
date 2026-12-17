@@ -11,6 +11,7 @@
 | `services`, `drivers` | 모든 사용자용 MSI의 [Win32 서비스](msi.md)와 [제조사 드라이버](drivers.md) 배열 |
 | `msi_ignore_script` | 사용자 지정 JS를 MSI에서 제외하는 데 동의하면 `true`. 기본값 `false` |
 | `settings.files` | [유지할 설정 파일](maintenance.md)의 설치 후 상대 경로 배열. 예시 `["config/preferences.json", "settings.ini"]` |
+| `autoupdate` | [EXE 자동 업데이트](autoupdate.md) 후 다시 실행할 `executable`, `args`와 선택 공지 `notice`, 종료 정책 `timeout_secs`, `force_close` |
 | `app` | 고유한 `id`, 표시용 `name`, SemVer `version`, `publisher`, `description`, 기본 설치 하위 폴더 `install_dir` |
 | `wizard_language` | 기본 마법사 UI에 사용할 `ko` 또는 `en` |
 | `theme` | `accent`, `background`, `foreground`, `sidebar`는 #RRGGBB, `layout`은 `sidebar`·`top`·`minimal`, `radius`는 0–40, `font`는 설치 PC의 글꼴 |
@@ -44,6 +45,7 @@
 | `rsi build <폴더>` | 단일 EXE 또는 MSI를 작성하고 서명. 검증이 끝난 결과만 dist에 게시 |
 | `rsi verify <EXE·MSI>` | 설치 파일 서명, 내장 프로젝트, 파일 SHA-256 확인 |
 | `rsi install <EXE·MSI>` | [설치 버전 감지](maintenance.md). `--mode install|update|repair|reinstall|rollback`으로 작업 지정. 무인 롤백 시 `--accept-rollback` 필수 |
+| `rsi install <EXE> --autoupdate` | 설치된 구버전의 프로세스를 닫고 업데이트한 뒤 다시 실행. `setup.exe --autoupdate`로도 실행 가능 |
 | `rsi audit <설치경로>` | EXE 설치 기록과 비교한 `healthy`, `missing`, `changed` 확인. 자동화에서는 `healthy` 값을 검사 |
 | `rsi repair <EXE·MSI>` | 같은 버전의 누락 파일·설정 복구. 수정된 프로그램 파일도 교체하려면 `install --mode reinstall` |
 | `rsi uninstall <EXE·MSI>` | EXE는 변경 파일을 남김. MSI는 수정한 관리 파일도 삭제할 수 있음 |
@@ -93,6 +95,6 @@ function afterInstall(ctx) {
 | `migrateSettings(ctx)` | 업데이트 시 `afterInstall` 이후, 설치 폴더 반영 전. [설정 변환 예제](maintenance.md) |
 | `beforeUninstall(ctx)` | 기존 파일을 제거하기 전. 파일 생성 불가 |
 
-`ctx`에는 `app`, `directory`, `modules`(ID 배열), `module`(현재 ID 또는 null), `os`, `arch`, `language`, `variables`, `operation`, `previousVersion`, `settingsVersion`, `upgrading`, `repairing`이 있습니다. `log(text)`는 진행 로그를 남깁니다. `writeFile(relativePath, text)`와 `writeIni(relativePath, sections)`는 임시 폴더에 UTF-8 파일을 만들고 관리 목록에 포함합니다. 설정 변환 단계에서 선언한 기본 설정 파일을 교체할 수 있습니다. 다른 훅에서는 중복 경로를 거부합니다. 복구할 파일이 없으면 설치 훅은 실행되지 않습니다.
+`ctx`에는 `app`, `directory`, `modules`(ID 배열), `module`(현재 ID 또는 null), `os`, `arch`, `language`, `variables`, `operation`, `previousVersion`, `settingsVersion`, `upgrading`, `repairing`, `autoupdate`가 있습니다. `ctx.autoupdate`는 앱에서 `--autoupdate`로 실행한 경우에만 참입니다. `log(text)`는 진행 로그를 남깁니다. `writeFile(relativePath, text)`와 `writeIni(relativePath, sections)`는 임시 폴더에 UTF-8 파일을 만들고 관리 목록에 포함합니다. 설정 변환 단계에서 선언한 기본 설정 파일을 교체할 수 있습니다. 다른 훅에서는 중복 경로를 거부합니다. 복구할 파일이 없으면 설치 훅은 실행되지 않습니다.
 
 Node.js의 `require`, 브라우저 DOM, 셸, 호스트 파일 시스템 API를 제공하지 않습니다. 반복 횟수·재귀 깊이·출력 크기를 제한합니다. JavaScript 엔진 자체는 강한 격리 경계가 아니므로 신뢰하는 프로젝트만 사용하세요.

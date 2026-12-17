@@ -6,6 +6,7 @@
   "services": [],
   "drivers": [],
   "settings": { "files": [] },
+  "autoupdate": { "executable": "", "args": [], "notice": "", "timeout_secs": 15, "force_close": false },
   "wizard_language": "ko",
   "app": {
     "id": "my-app",

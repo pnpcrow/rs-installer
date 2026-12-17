@@ -67,9 +67,13 @@ impl Drop for Changes {
     fn drop(&mut self) {
         for (from, to) in self.moves.iter().rev() {
             if let Err(e) = fs::rename(from, to) {
-                eprintln!("rollback {} → {} failed: {e}", from.display(), to.display());
+                crate::diagnostic(format_args!(
+                    "rollback {} → {} failed: {e}",
+                    from.display(),
+                    to.display()
+                ));
                 if let Some(tmp) = self.backup.take() {
-                    eprintln!("recovery directory: {}", tmp.keep().display());
+                    crate::diagnostic(format_args!("recovery directory: {}", tmp.keep().display()));
                 }
             }
         }

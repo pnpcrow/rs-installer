@@ -85,6 +85,18 @@ $dir = Join-Path $env:LOCALAPPDATA 'Programs\Notes'
 & $rsi uninstall $build.output --silent --dir $dir
 ```
 
+## 앱에서 자동 업데이트 시작하기
+
+0.4.0부터 Windows 사용자용 EXE는 앱이 내려받아 서명을 검증한 뒤 다음과 같이 실행할 수 있습니다.
+
+```powershell
+.\Notes-2.0.0-setup.exe --autoupdate
+```
+
+기존 앱과 ID와 서명자가 같고 더 높은 버전일 때 마법사 없이 진행합니다. 새 파일이 준비되면 앱과 보조 프로세스에 종료를 요청합니다. 설정을 이전하고 설치를 완료한 뒤 새 앱을 한 번 실행합니다. **Studio → 프로젝트 → 자동 업데이트**에서 실행 파일과 인수, 공지, 종료 대기 시간을 설정하세요. 공지를 비워 두면 확인 창이 뜨지 않습니다.
+
+[앱 연동 예제와 실패 처리](docs/autoupdate.md)에서 서명 검증, 정상 종료, 무인 실행과 로그를 확인할 수 있습니다.
+
 ## 배포와 검증
 
 - **자체 서명**은 첫 빌드에서 프로젝트별 키를 `.rs-installer/signing.pfx.dpapi`에 생성하고 Windows 사용자 계정으로 보호합니다. 같은 프로젝트를 다시 빌드하면 키를 재사용합니다. 키 폴더를 공유하지 마세요.

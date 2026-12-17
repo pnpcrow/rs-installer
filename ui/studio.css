@@ -200,7 +200,12 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .project-sheet .system-record input:not([type=checkbox]),.project-sheet .system-record select {background:#14171d}
 .project-sheet .system-record input[data-bind$=".sha256"] {font:13px var(--mono)}
 .project-sheet .record>.checkbox {align-self:end;height:34px;margin-right:0}
-.project-sheet textarea[data-paths] {font-family:var(--mono)}
+.project-sheet textarea[data-lines] {font-family:var(--mono)}
+#autoupdate code {font-size:12px;padding:4px 9px;border-radius:5px;background:var(--active);color:var(--mint)}
+#autoupdate input:disabled,#autoupdate textarea:disabled {opacity:.62}
+#autoupdate .stop-options {align-items:end}
+#autoupdate .stop-options .checkbox {min-height:34px}
+#autoupdate small {margin-top:-6px}
 .hint {display:flex;align-items:flex-start;gap:9px;padding:12px 14px;border-radius:7px;
   color:#b6ccc8;background:#1d302d;font-size:12px;line-height:1.65}
 .hint>.i {margin-top:2px;color:var(--mint)}

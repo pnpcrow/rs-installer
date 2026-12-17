@@ -21,7 +21,8 @@
 | 관리자 권한·HKLM | [설치 범위](https://learn.microsoft.com/en-us/windows/win32/msi/installation-context)를 제작 시 고정하고 레지스트리·바로가기·설치 폴더를 함께 결정 | 모든 사용자용 MSI에서 Program Files와 HKLM 사용. 관리자 승인은 Windows 정책에 따름. 제작 도구는 일반 권한 유지 |
 | 시스템 서비스 | [ServiceInstall](https://learn.microsoft.com/en-us/windows/win32/msi/serviceinstall-table)과 [ServiceControl](https://learn.microsoft.com/en-us/windows/win32/msi/servicecontrol-table)을 필수 실행 파일의 구성 요소에 연결 | x64 Win32 독립 프로세스. 서비스 계정은 LocalService와 NetworkService. 기존 이름·경로 충돌 검사. 계정 암호를 패키지에 저장하지 않음 |
 | PnP 드라이버 | [DIFx 지원 종료 지침](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/difx-guidelines)과 [PnPUtil](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax)에 따라 제조사 서명과 INF·CAT 연결을 확인하고 명시적으로 적용 | MSI에 파일 포함. 드라이버 저장소는 여러 장치나 제품이 공유할 수 있어 장치 변경과 앱 제거를 분리 |
-| 사용 중 파일·재부팅 | [Windows Installer와 Restart Manager](https://learn.microsoft.com/en-us/windows/win32/msi/using-windows-installer-with-restart-manager)의 기본 동작에 맡기고 CLI가 재시작 필요 여부를 반환 | 자체 강제 종료나 자동 재부팅 없음. EXE에는 재부팅 후 파일 교체 대기열이 없음 |
+| MSI 사용 중 파일·재부팅 | [Windows Installer와 Restart Manager](https://learn.microsoft.com/en-us/windows/win32/msi/using-windows-installer-with-restart-manager)의 기본 동작에 맡기고 CLI가 재시작 필요 여부를 반환 | 자동 재부팅 없음. EXE에는 재부팅 후 파일 교체 대기열이 없음 |
+| EXE 앱 자동 업데이트 | [`--autoupdate`](autoupdate.md)에서 기존 설치 파일과 실행 프로세스를 대조하고 종료 후 설정 이전 및 재실행 | 동일 사용자·세션의 일반 권한 프로세스에 한정. 강제 종료는 제작자가 명시한 경우만 허용 |
 
 실행 예제와 시험 절차는 [MSI와 서비스](msi.md), [드라이버](drivers.md), [서명 운영](signing.md)에 정리했습니다.
 
@@ -32,7 +33,7 @@
 | 분할 미디어 | 대용량 오프라인 배포는 외부 CAB와 볼륨별 해시·서명, 매체 누락 시 이어받기 및 복구 원본 경로가 필요합니다. 현재는 내장 CAB 한 개를 지원합니다. |
 | 암호화된 설치 파일 | 대상 사용자나 장치별 복호화 키의 발급·회수와 오프라인 사용 정책이 필요합니다. 패키지 서명은 내용의 기밀성을 제공하지 않습니다. |
 | Inno Setup 가져오기 | 파일·바로가기·레지스트리는 선언형 매핑을 우선 검토합니다. 전처리기 조건과 Pascal Script는 변환 불가능한 위치를 보고하고 수동 검토하는 절차가 필요합니다. |
-| 백그라운드 OTA | 제품별로 서명된 업데이트 목록, 배포 채널, 버전 하향 방지와 실패 시 이전 버전 복구 정책이 필요합니다. 현재 OTA는 사용자가 실행한 설치·복구 과정에 한정합니다. |
+| 새 버전 검색과 배포 채널 | 앱이 새 버전을 찾고 설치 파일을 내려받아 검증한 뒤 자동 업데이트를 시작합니다. 공통 버전 검색 서비스와 배포 채널 관리는 포함하지 않습니다. |
 
 ## EXE의 현재 범위
 

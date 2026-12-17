@@ -74,6 +74,7 @@ $plan.detection
 | --- | --- |
 | 버전에 맞게 처리. 같은 버전은 리페어, 무인 롤백은 중단 | `rsi install <패키지> --silent` |
 | 신규 설치 또는 업데이트일 때만 실행 | `rsi install <패키지> --mode install --silent` 또는 `--mode update` |
+| 구버전의 프로세스 종료와 업데이트 후 재실행 | [`setup.exe --autoupdate`](autoupdate.md) 또는 `rsi install <EXE> --autoupdate` |
 | 리페어 | `rsi repair <패키지> --silent` |
 | 같은 버전 재설치 | `rsi install <패키지> --mode reinstall --silent` |
 | 경고 확인과 백업 후 승인한 롤백 | `rsi install <이전 패키지> --mode rollback --accept-rollback --silent` |

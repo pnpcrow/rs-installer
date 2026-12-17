@@ -162,6 +162,16 @@ pub struct Requirements {
     pub min_free_mb: u64,
     pub tools: Vec<String>,
 }
+/// Older projects used the geometric package on their welcome page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WelcomeArt {
+    Ferris,
+    #[default]
+    Package,
+    None,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Theme {
@@ -169,6 +179,9 @@ pub struct Theme {
     pub background: String,
     pub foreground: String,
     pub sidebar: String,
+    /// Built-in welcome illustration. No external assets or URLs are loaded.
+    #[serde(default)]
+    pub welcome_art: WelcomeArt,
     #[schemars(regex(pattern = r"^(sidebar|top|minimal)$"))]
     pub layout: String,
     #[schemars(range(max = 40))]

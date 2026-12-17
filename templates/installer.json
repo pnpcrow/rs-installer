@@ -17,10 +17,11 @@
     "install_dir": "My App"
   },
   "theme": {
-    "accent": "#355DF3",
-    "background": "#FFFFFF",
-    "foreground": "#132039",
-    "sidebar": "#162963",
+    "accent": "#F74C00",
+    "background": "#FFFBF7",
+    "foreground": "#342322",
+    "sidebar": "#A52B00",
+    "welcome_art": "ferris",
     "layout": "sidebar",
     "radius": 10,
     "font": "Malgun Gothic"

@@ -1,4 +1,4 @@
-use crate::model::{PackageFormat, Project, Scope, Source, reject_link, relative, under};
+use crate::model::{PackageFormat, Project, Scope, Source, Theme, reject_link, relative, under};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,7 +10,20 @@ use tempfile::NamedTempFile;
 
 pub const MANIFEST: &str = "installer.json";
 pub const TEMPLATE: &str = include_str!("../templates/installer.json");
+pub const THEMES: &str = include_str!("../templates/themes.json");
 pub const SCRIPT: &str = include_str!("../templates/hooks.js");
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemePreset {
+    id: String,
+    name: String,
+    theme: Theme,
+}
+
+pub fn themes() -> Result<Vec<ThemePreset>> {
+    serde_json::from_str(THEMES).context("invalid built-in theme presets")
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SourceProject {
@@ -34,7 +47,15 @@ pub fn save_json(path: &Path, v: &impl Serialize) -> Result<()> {
 }
 
 pub fn init(root: &Path, id: &str, name: &str, language: &str) -> Result<SourceProject> {
-    init_for(root, id, name, language, PackageFormat::Exe, Scope::User)
+    init_for(
+        root,
+        id,
+        name,
+        language,
+        PackageFormat::Exe,
+        Scope::User,
+        None,
+    )
 }
 pub fn init_for(
     root: &Path,
@@ -43,8 +64,16 @@ pub fn init_for(
     language: &str,
     package_format: PackageFormat,
     scope: Scope,
+    theme_id: Option<&str>,
 ) -> Result<SourceProject> {
     let mut p: Project = serde_json::from_str(TEMPLATE)?;
+    if let Some(id) = theme_id {
+        p.theme = themes()?
+            .into_iter()
+            .find(|preset| preset.id == id)
+            .with_context(|| format!("unknown theme '{id}'. List available IDs with rsi themes"))?
+            .theme;
+    }
     p.package_format = package_format;
     p.scope = scope;
     p.app.id = id.into();
@@ -208,4 +237,76 @@ pub fn walk(path: &Path, visit: &mut dyn FnMut(&Path, &Path) -> Result<()>) -> R
         path,
         visit,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{WelcomeArt, id_ok};
+    use serde_json::{Value, json};
+    use std::collections::HashSet;
+
+    #[test]
+    fn shared_presets_are_complete_and_ferris_matches_the_template() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let original: Project = serde_json::from_str(TEMPLATE)?;
+        let default = init(&temp.path().join("default"), "example", "Example", "ko")?;
+        let expected = json!(original.theme);
+        assert_eq!(json!(default.project.theme), expected);
+
+        let presets = themes()?;
+        // Studio reads the raw array. CLI serialization must provide the same fields.
+        assert_eq!(json!(presets), serde_json::from_str::<Value>(THEMES)?);
+        let mut ids = HashSet::new();
+        for preset in presets {
+            assert!(id_ok(&preset.id) && ids.insert(preset.id.clone()));
+            assert!(!preset.name.trim().is_empty());
+            if preset.id == "ferris" {
+                assert_eq!(json!(preset.theme), expected);
+            }
+            let root = temp.path().join(&preset.id);
+            init_for(
+                &root,
+                "example",
+                "Example",
+                "en",
+                PackageFormat::Exe,
+                Scope::User,
+                Some(&preset.id),
+            )?;
+            let generated = SourceProject::load(&root)?;
+            generated.project.validate()?;
+            assert_eq!(json!(generated.project.theme), json!(preset.theme));
+        }
+        assert!(ids.contains("ferris"));
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_theme_does_not_create_a_project() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("untouched");
+        let result = init_for(
+            &root,
+            "example",
+            "Example",
+            "ko",
+            PackageFormat::Exe,
+            Scope::User,
+            Some("unknown-preset"),
+        );
+        assert!(result.is_err_and(|e| e.to_string().contains("unknown theme")));
+        assert!(!root.try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_themes_keep_the_package_illustration() -> Result<()> {
+        let mut old: Value = serde_json::from_str(TEMPLATE)?;
+        old["theme"].as_object_mut().unwrap().remove("welcome_art");
+        let project: Project = serde_json::from_value(old)?;
+        project.validate()?;
+        assert_eq!(project.theme.welcome_art, WelcomeArt::Package);
+        Ok(())
+    }
 }

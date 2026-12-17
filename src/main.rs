@@ -59,6 +59,9 @@ enum Action {
         name: String,
         #[arg(long,default_value="ko",value_parser=["en","ko"])]
         language: String,
+        /// Installer theme preset ID from rsi themes
+        #[arg(long, value_name = "ID")]
+        theme: Option<String>,
         #[arg(long, value_enum, default_value = "exe")]
         package_format: model::PackageFormat,
         #[arg(long, value_enum, default_value = "user")]
@@ -68,6 +71,8 @@ enum Action {
     Studio { root: Option<PathBuf> },
     /// Print the machine-readable project JSON Schema
     Schema,
+    /// List built-in installer theme presets as a JSON array
+    Themes,
     /// Read the project, optionally selecting a JSON Pointer
     Get {
         root: PathBuf,
@@ -242,6 +247,7 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
             id,
             name,
             language,
+            theme,
             package_format,
             scope,
         } => {
@@ -249,7 +255,15 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
                 model::PackageFormat::Msi => format!("app.{}", uuid::Uuid::new_v4().simple()),
                 model::PackageFormat::Exe => "my-app".into(),
             });
-            let src = project::init_for(&root, &id, &name, &language, package_format, scope)?;
+            let src = project::init_for(
+                &root,
+                &id,
+                &name,
+                &language,
+                package_format,
+                scope,
+                theme.as_deref(),
+            )?;
             Ok(json!({"root":std::path::absolute(root)?,"project":src.project}))
         }
         Studio { root } => ui::studio(root),
@@ -261,6 +275,7 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
             native_msi::run_driver(&source, &id, apply, verify)
         }
         Schema => Ok(serde_json::to_value(schemars::schema_for!(Project))?),
+        Themes => Ok(serde_json::to_value(project::themes()?)?),
         Audit { dir } => engine::audit(&dir),
         Get { root, pointer } => {
             let p = SourceProject::load(&root)?.project;

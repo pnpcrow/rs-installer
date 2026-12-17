@@ -6,6 +6,8 @@ Windows x64용 설치 파일을 만드는 Rust 도구입니다. `rsi.exe` 하나
 
 ![테마와 단계별 문구를 편집하는 Studio](docs/studio.png)
 
+새 프로젝트에는 꽃게 후드를 쓴 꼬마 페리스와 Rust 커뮤니티 마스코트의 주황색을 적용합니다. [테마와 시작 일러스트](docs/themes.md)에서 기존 코발트·민트 디자인을 포함한 템플릿 8종과 CLI 사용법을 확인하세요.
+
 ## 첫 프로젝트 만들기
 
 빌드 환경은 Windows 10/11 x64, Rust stable MSVC, Visual Studio C++ Build Tools와 Windows SDK입니다. 그래픽 화면은 Microsoft Edge WebView2 Runtime을 사용합니다. 로컬 서명에는 Windows PowerShell 5.1과 .NET Framework 4.8이 필요합니다.

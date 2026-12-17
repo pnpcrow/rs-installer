@@ -40,11 +40,12 @@ mod desktop {
         project::{self, SourceProject},
     };
     use anyhow::{Context, bail, ensure};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
     use serde_json::json;
     use std::{
         fs,
-        io::Write,
+        io::{Read, Write},
         path::Path,
         sync::{
             Arc,
@@ -188,6 +189,27 @@ mod desktop {
             }),
         )
     }
+    const STUDIO_THEME_PATH: &str = "RSInstaller/studio-theme.txt";
+
+    // This preference belongs to the Studio shell, never to the authored installer.
+    fn studio_theme(home: &Path) -> &'static str {
+        let mut stored = String::new();
+        let read = fs::File::open(home.join(STUDIO_THEME_PATH))
+            .and_then(|file| file.take(16).read_to_string(&mut stored));
+        match read {
+            Ok(_) if stored.trim() == "mint" => "mint",
+            _ => "ferris",
+        }
+    }
+
+    fn save_studio_theme(home: &Path, theme: &Value) -> Result<()> {
+        let Some(name @ ("mint" | "ferris")) = theme.as_str() else {
+            bail!("지원하지 않는 스튜디오 테마입니다.");
+        };
+        project::atomic(&home.join(STUDIO_THEME_PATH), name.as_bytes())
+            .context("스튜디오 테마를 저장할 수 없습니다.")
+    }
+
     fn init(root: &Path, w: Option<&Wizard>) -> Result<Value> {
         if let Some(w) = w {
             let mut p = w.bundle.source.project.clone();
@@ -212,7 +234,7 @@ mod desktop {
         let src = SourceProject::load(root)?;
         Ok(
             json!({"type":"init","mode":"studio","root":root,"directory":src.project.directory().unwrap_or_default(),
-            "project":src.project,"script":src.script}),
+            "studio_theme":studio_theme(&model::data_home()?),"project":src.project,"script":src.script}),
         )
     }
     fn response(action: &str, res: Result<Value>) -> Value {
@@ -362,9 +384,32 @@ mod desktop {
         }
         result
     }
+    const FERRIS_WEBP: &[u8] = include_bytes!("../ui/assets/ferris.webp");
+    const IMAGE_SLOT: &str = "/*FERRIS_WEBP*/";
+    const PRESETS_SLOT: &str = "/*THEME_PRESETS*/[]";
+
+    fn webview_html() -> Result<String> {
+        let script = include_str!("../ui/studio.js")
+            .replacen(PRESETS_SLOT, project::THEMES, 1)
+            .replacen(IMAGE_SLOT, &STANDARD.encode(FERRIS_WEBP), 1);
+        let html = include_str!("../ui/index.html")
+            .replace("<!--STYLE-->", include_str!("../ui/studio.css"))
+            .replace("/*SCRIPT*/", &script);
+        // WebView2 NavigateToString limits the complete inline document to 2 MB.
+        // Check both the UTF-8 source and the UTF-16 string passed to Windows.
+        const LIMIT: usize = 2_000_000;
+        ensure!(
+            html.len() < LIMIT && html.encode_utf16().count() * size_of::<u16>() < LIMIT,
+            "Embedded HTML exceeds the WebView2 NavigateToString limit"
+        );
+        Ok(html)
+    }
+
     fn launch(mut root: PathBuf, wizard: Option<Wizard>) -> Result<Value> {
         let initial = init(&root, wizard.as_ref())?;
         let studio = wizard.is_none();
+        let html = webview_html()?;
+        let home = model::data_home()?;
         let events = EventLoopBuilder::<Message>::with_user_event().build();
         let title = if let Some(w) = &wizard {
             let p = &w.bundle.source.project;
@@ -389,11 +434,8 @@ mod desktop {
                 LogicalSize::new(680., 470.)
             })
             .build(&events)?;
-        let html = include_str!("../ui/index.html")
-            .replace("<!--STYLE-->", include_str!("../ui/studio.css"))
-            .replace("/*SCRIPT*/", include_str!("../ui/studio.js"));
         let sender = events.create_proxy();
-        let mut context = WebContext::new(Some(model::data_home()?.join("RSInstaller/WebView")));
+        let mut context = WebContext::new(Some(home.join("RSInstaller/WebView")));
         // NavigateToString may report a data URL instead of about:blank.
         // Accept the initial embedded document only. Reject every later navigation.
         let first_navigation = std::cell::Cell::new(true);
@@ -446,6 +488,11 @@ mod desktop {
                         }
                         "quit" if !busy => *flow = ControlFlow::Exit,
                         "cancel" => cancel.store(true, Ordering::Relaxed),
+                        "studio-theme" if studio => {
+                            if let Err(e) = save_studio_theme(&home, &msg["theme"]) {
+                                reply(&response(&action, Err(e)));
+                            }
+                        }
                         _ if busy => {}
                         "detect" if !studio => {
                             reply(&response(&action, detect(wizard.as_ref().unwrap(), &msg)));
@@ -484,5 +531,40 @@ mod desktop {
                 _ => {}
             }
         })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn studio_theme_is_local_validated_and_persistent() -> Result<()> {
+            let temp = tempfile::tempdir()?;
+            let home = temp.path();
+            assert_eq!(studio_theme(home), "ferris");
+            save_studio_theme(home, &json!("mint"))?;
+            assert_eq!(studio_theme(home), "mint");
+            for invalid in [Value::Null, json!("other"), json!("mint\n")] {
+                assert!(save_studio_theme(home, &invalid).is_err());
+                assert_eq!(studio_theme(home), "mint");
+            }
+            save_studio_theme(home, &json!("ferris"))?;
+            let path = home.join(STUDIO_THEME_PATH);
+            assert_eq!(fs::read_to_string(&path)?, "ferris");
+            fs::write(path, [0xff])?;
+            assert_eq!(studio_theme(home), "ferris");
+            Ok(())
+        }
+
+        #[test]
+        fn webview_embeds_one_offline_illustration_within_size_limit() -> Result<()> {
+            let html = webview_html()?;
+            assert!(FERRIS_WEBP.starts_with(b"RIFF") && &FERRIS_WEBP[8..12] == b"WEBP");
+            assert!(!html.contains(IMAGE_SLOT));
+            assert!(!html.contains(PRESETS_SLOT));
+            assert_eq!(html.matches(project::THEMES).count(), 1);
+            assert_eq!(html.matches(&STANDARD.encode(FERRIS_WEBP)).count(), 1);
+            Ok(())
+        }
     }
 }

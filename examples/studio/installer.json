@@ -5,18 +5,19 @@
   "app": {
     "id": "dev.pnpcrow.rs-installer",
     "name": "RS Installer Studio",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "publisher": "pnpcrow",
     "description": "그래픽 편집기와 명령줄 도구로 설치 프로젝트를 만들고 서명된 Windows 설치 파일을 빌드하세요.",
     "install_dir": "RS Installer Studio"
   },
   "theme": {
-    "accent": "#087E69",
-    "background": "#FFFFFF",
-    "foreground": "#142D28",
-    "sidebar": "#093C36",
+    "accent": "#F74C00",
+    "background": "#FFFBF7",
+    "foreground": "#342322",
+    "sidebar": "#A52B00",
+    "welcome_art": "ferris",
     "layout": "sidebar",
-    "radius": 8,
+    "radius": 10,
     "font": "Malgun Gothic"
   },
   "steps": [

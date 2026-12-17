@@ -2,6 +2,9 @@
 
 // No remote assets or third-party code. Data from the project is always text.
 const app = document.querySelector('#app');
+// Embed once per document. Repainting the live preview never copies the image
+// into project JSON, undo history or HTML assembled from user-provided strings.
+document.documentElement.style.setProperty('--ferris-image','url("data:image/webp;base64,/*FERRIS_WEBP*/")');
 const $ = s => document.querySelector(s);
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({
@@ -124,9 +127,9 @@ const t=key=>wizardText[language()][key];
 const dialogText=key=>host.mode==='wizard'||preview?t(key):wizardText.ko[key];
 const sourceIcons = {local:'directory',download:'install',build:'script'};
 const layouts = {sidebar:'사이드바',top:'상단',minimal:'미니멀'};
-const palette = {
-  accent:'#355DF3', background:'#FFFFFF', foreground:'#132039', sidebar:'#162963'
-};
+const presets=/*THEME_PRESETS*/[];
+const colorKeys=['accent','sidebar','background','foreground'];
+const palette=Object.fromEntries(colorKeys.map(key=>[key,presets[0].theme[key]]));
 const fonts = ['Malgun Gothic','Segoe UI','맑은 고딕','Gulim','Dotum','Arial','Verdana','Consolas','Noto Sans KR','Pretendard'];
 const color = (value, fallback) => /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
 function complement(hex) {
@@ -146,6 +149,15 @@ function brandLogo() {
     <path fill="#51DBAF" d="M1 11l14 8 14-8v5l-14 8-14-8z"/>
     <path fill="#20AD90" d="M1 19l14 8 14-8v5l-14 8-14-8z"/>
   </svg>`;
+}
+function ferris() {
+  return `<div class="ferris" aria-hidden="true">
+    <span class="rays"></span><span class="courier"></span>
+    <svg viewBox="0 0 280 430" fill="currentColor">
+      <path d="M20 111q2 11 10 12-8 1-10 12-1-11-10-12 9-1 10-12M254 36q2 14 12 16-10 2-12 16-2-14-12-16 10-2 12-16M44 12q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9"/>
+      <circle cx="271" cy="74" r="2.5"/><circle cx="25" cy="35" r="2.5"/>
+    </svg>
+  </div>`;
 }
 function artwork() {
   return `<svg class="art" viewBox="0 0 300 310" aria-hidden="true">
@@ -325,6 +337,9 @@ function wizard(index) {
   const finish = step.kind==='finish' || wiz.done;
   const installing = step.kind==='install';
   const layout = Object.hasOwn(layouts,theme.layout) ? theme.layout : 'sidebar';
+  const art=step.kind==='welcome' ? (theme.welcome_art??'package') : 'package';
+  const guide=art==='ferris';
+  const rustPalette=theme.accent.toUpperCase()===palette.accent && theme.sidebar.toUpperCase()===palette.sidebar;
   const committing=steps[index+1]?.kind==='install';
   const next = committing && wiz.detection ? t(wiz.mode)
     : step.next || t(finish?'done':committing?'setup':last?'close':'next');
@@ -333,10 +348,10 @@ function wizard(index) {
     || (step.kind==='components' && !selection().length) || (step.kind==='directory' && !wiz.directory.trim())
     || (step.kind==='review' && !wiz.allowBuild && needsBuildConsent());
   const label = t(step.kind);
-  return `<article lang="${language()}" class="wizard ${layout}" style="${h(styleVars(theme))}">
+  return `<article lang="${language()}" class="wizard ${layout}${guide?' with-ferris':''}${rustPalette?' rust-palette':''}" style="${h(styleVars(theme))}">
     <aside>
       <div class="product">${icon('modules',24)}<b>${h(project.app.name)}</b></div>
-      ${layout==='sidebar'?artwork():''}
+      ${layout==='sidebar' && art!=='none' ? (guide?ferris():artwork()):''}
       <span class="version">v${h(project.app.version)}</span>
     </aside>
     <div class="wizard-main">
@@ -352,6 +367,7 @@ function wizard(index) {
           ${wizardContents(step)}
           ${wiz.error?`<div class="wizard-error" role="alert">${h(wiz.error)}</div>`:''}
         </div>
+        ${guide && layout!=='sidebar'?ferris():''}
       </section>
       <footer>
         ${!finish ? button('cancel','',t(preview?'exit':'cancel')) : ''}
@@ -519,14 +535,13 @@ const tabs={design:'디자인',modules:'모듈',script:'스크립트',project:'�
 const isMsi=()=>project.package_format==='msi';
 const isMachine=()=>isMsi() && project.scope==='machine';
 const installBase=()=>isMachine()?'%ProgramFiles%':'%LOCALAPPDATA%\\Programs';
-const presets=[
-  ['코발트','#355DF3','#162963','#FFFFFF','#132039'],
-  ['포레스트','#087F65','#12443D','#FCFFFD','#0F352C'],
-  ['아이리스','#7847CC','#342663','#FEFCFF','#241542'],
-  ['선셋','#D24E2E','#562330','#FFFBF8','#461D14'],
-  ['미드나잇','#7DD3FC','#0D1930','#172037','#ECF3FF'],
-  ['모노','#242733','#D7DAE4','#F9FAFC','#141823'],
-];
+function presetName(style) {
+  return presets.find(({theme})=>colorKeys.every(key=>theme[key]===style[key]?.toUpperCase()))?.name??'사용자 지정';
+}
+function studioThemeButton() {
+  const mint=host.studio_theme==='mint';
+  return button('studio-theme','theme','',mint?'Studio 테마 · 페리스로 전환':'Studio 테마 · 민트로 전환','studio-switch');
+}
 function topbar() {
   return `<header class="topbar">
     <div class="logo">${brandLogo()}<strong>RS Installer</strong><span>STUDIO</span></div>
@@ -534,6 +549,8 @@ function topbar() {
     ${button('new','new','','새 프로젝트')+button('open','open','','프로젝트 열기 (Ctrl+O)')}
     <span class="file" title="${h(host.root)}">${h(project.app.name)}</span><span id="dirty"></span>
     <div class="spacer"></div>
+    ${studioThemeButton()}
+    <div class="divider"></div>
     ${button('undo','undo','','실행 취소 (Ctrl+Z)')+button('redo','redo','','다시 실행 (Ctrl+Shift+Z)')}
     <div class="divider"></div>
     ${button('save','save','저장','프로젝트 저장 (Ctrl+S)')}
@@ -638,6 +655,7 @@ function field(path,label,type='text',hint='',choices={},disabled=false) {
 function inspector() {
   const step=project.steps[page], path=`steps.${page}.`;
   const style=project.theme;
+  const selected=presetName(style);
   const fontOptions=Object.fromEntries([...fonts,style.font].map(name=>[name,name]));
   return `<div class="inspector">
     <div class="heading">${icon('project',16)}<strong>단계 속성</strong></div>
@@ -648,11 +666,12 @@ function inspector() {
       <details class="tokens"><summary>사용 가능한 변수</summary>
         <p>{name}　{version}　{publisher}<br>{description}　{directory}</p></details>
     </div>`}
-    <div class="heading">${icon('theme',16)}<strong>전체 테마</strong></div>
+    <div class="heading">${icon('theme',16)}<strong>전체 테마</strong><div class="spacer"></div><span id="preset-name">${selected}</span></div>
     <div class="group">
-      <div class="presets">${presets.map(([name,accent,sidebar],i)=>
-        `<button data-action="preset:${i}" title="${name}" aria-label="${name}"
-          style="background:linear-gradient(135deg,${sidebar} 49%,${accent} 50%)">${style.accent.toLowerCase()===accent.toLowerCase()?icon('check',15):''}</button>`).join('')}</div>
+      <div class="presets" role="group" aria-label="테마 템플릿">${presets.map(({name,theme:{accent,sidebar,welcome_art}},i)=>
+        `<button data-action="preset:${i}" title="${name} · ${welcome_art==='ferris'?'페리스':'패키지'} 일러스트" aria-label="${name}" aria-pressed="${name===selected}"
+          style="background:linear-gradient(135deg,${sidebar} 49%,${accent} 50%)">${icon('check',15)}</button>`).join('')}</div>
+      ${field('theme.welcome_art','시작 일러스트','select','',{ferris:'꼬마 페리스',package:'패키지 · 사이드바',none:'없음'})}
       <div class="layouts">${Object.entries(layouts).map(([key,name])=>
         `<button data-action="layout:${key}" class="${style.layout===key?'selected':''}"><i class="sample-${key}"></i>${name}</button>`).join('')}</div>
       <div class="colors">${field('theme.accent','강조색','color')+field('theme.sidebar','배너','color')
@@ -1118,6 +1137,14 @@ function insertRecord(path) {
 const actionNames={save:'저장',validate:'검증',build:'빌드'};
 let pending='';
 function studioAction(key,arg,idx) {
+  if(key==='studio-theme') {
+    host.studio_theme=host.studio_theme==='mint'?'ferris':'mint';
+    document.documentElement.dataset.studioTheme=host.studio_theme;
+    $('.studio-switch').outerHTML=studioThemeButton();
+    $('.studio-switch').focus({preventScroll:true});
+    send(key,{theme:host.studio_theme});
+    return;
+  }
   const design=tab==='design', current=design?page:item;
   const list=design?project.steps:project.modules;
   const invalid=$('input:invalid');
@@ -1156,8 +1183,9 @@ function studioAction(key,arg,idx) {
     case 'add-module':addModule();break;
     case 'layout':project.theme.layout=arg;break;
     case 'preset': {
-      const [,accent,sidebar,background,foreground]=presets[arg];
-      Object.assign(project.theme,{accent,sidebar,background,foreground});
+      // Keep the author's layout and typography when switching palettes.
+      const {layout,font}=project.theme;
+      Object.assign(project.theme,presets[arg].theme,{layout,font});
       break;
     }
     case 'up':case 'down':return move(current,current+(key==='up'?-1:1));
@@ -1255,6 +1283,10 @@ document.addEventListener('input',e=>{
     const group=el.closest('.swatch');
     if(el.type==='color') group.lastElementChild.value=value;
     else group.firstElementChild.value=color(value,palette[key]);
+    const name=presetName(project.theme);
+    $('#preset-name').textContent=name;
+    document.querySelectorAll('.presets button').forEach((button,i)=>
+      button.setAttribute('aria-pressed',String(presets[i].name===name)));
   }
   if(path==='app.name') $('.file').textContent=value;
   if(path.startsWith('shortcuts.')) $('[data-bind="autoupdate.executable"]').placeholder=restartHint();
@@ -1341,6 +1373,8 @@ window.receive = data => {
   if(data.type==='init') {
     host=data;
     project=data.project;
+    document.documentElement.dataset.studioTheme=host.mode==='studio' && data.studio_theme==='mint'?'mint':'ferris';
+    project.theme.welcome_art??='package';
     project.settings??={};
     project.settings.files??=[];
     if(host.mode==='studio') project.autoupdate={...autoUpdateDefaults,...project.autoupdate};

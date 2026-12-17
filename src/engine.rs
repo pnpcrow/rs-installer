@@ -160,6 +160,12 @@ fn save_receipt(path: &Path, r: &Receipt, legacy: bool) -> Result<()> {
         .as_object_mut()
         .context("invalid receipt")?
         .remove("autoupdate");
+    // The wizard reads its artwork from the package, never the receipt.
+    // Pre-0.5 cached uninstallers reject unknown theme fields.
+    out["project"]["theme"]
+        .as_object_mut()
+        .context("invalid theme")?
+        .remove("welcome_art");
     if !legacy {
         return save_json(path, &out);
     }

@@ -2,7 +2,7 @@
 
 ## 프로젝트 파일
 
-`rsi init <폴더> --id <앱ID> --name <표시이름> [--language ko|en]`으로 시작합니다. 프로젝트를 열기 전 출처를 확인하세요. 파일 경로는 프로젝트를 기준으로 하고, 대상 경로는 설치 폴더를 기준으로 합니다. 구분자는 `/`와 `\` 모두 허용됩니다. JSON 안에서 역슬래시는 두 번 씁니다.
+`rsi init <폴더> --id <앱ID> --name <표시이름> [--language ko|en] [--theme ferris]`로 시작합니다. 프로젝트를 열기 전 출처를 확인하세요. 파일 경로는 프로젝트를 기준으로 하고, 대상 경로는 설치 폴더를 기준으로 합니다. 구분자는 `/`와 `\` 모두 허용됩니다. JSON 안에서 역슬래시는 두 번 씁니다.
 
 | 필드 | 사용법 |
 | --- | --- |
@@ -15,6 +15,7 @@
 | `app` | 고유한 `id`, 표시용 `name`, SemVer `version`, `publisher`, `description`, 기본 설치 하위 폴더 `install_dir` |
 | `wizard_language` | 기본 마법사 UI에 사용할 `ko` 또는 `en` |
 | `theme` | `accent`, `background`, `foreground`, `sidebar`는 #RRGGBB, `layout`은 `sidebar`·`top`·`minimal`, `radius`는 0–40, `font`는 설치 PC의 글꼴 |
+| `theme.welcome_art` | [시작 일러스트](themes.md)를 `ferris`, `package`, `none` 중에서 선택. 새 프로젝트의 기본값은 `ferris`, 필드가 없는 기존 프로젝트는 `package` |
 | `steps` | 각 단계는 `kind`, `title`, `body`, `next`로 구성. `next`가 비어 있으면 자동 버튼 문구 사용 |
 | `modules` | 공통 필드는 `id`, `name`, `description`, `required`, `selected`, `depends`, `kind`, `target` |
 | `requirements` | `min_free_mb`는 설치 드라이브 최소 여유 공간(MiB), `tools`는 PATH에서 찾을 실행 파일 이름 배열 |
@@ -34,6 +35,7 @@
 | 명령 | 역할 |
 | --- | --- |
 | `rsi schema` | 프로젝트의 JSON Schema 출력 |
+| `rsi themes` | 스튜디오와 공유하는 테마 템플릿의 ID, 표시 이름, 전체 설정을 JSON 배열로 출력 |
 | `rsi get <폴더> [/app/version]` | 전체 또는 JSON Pointer로 선택한 값 읽기 |
 | `rsi set <폴더> /app/version -` | 기존 값을 JSON으로 교체. 마지막 인수가 `-`이면 표준 입력을 읽음 |
 | `rsi apply <폴더>` | stdin의 JSON Merge Patch 적용. 객체는 병합, 배열은 전체 교체, null은 필드 제거 |

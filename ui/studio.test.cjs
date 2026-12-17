@@ -6,7 +6,10 @@ const {chromium} = require('playwright');
 const project = JSON.parse(fs.readFileSync('templates/installer.json','utf8'));
 const script = fs.readFileSync('templates/hooks.js','utf8');
 const read = file => fs.readFileSync('ui/'+file,'utf8');
-const html = read('index.html').replace('<!--STYLE-->',()=>read('studio.css')).replace('/*SCRIPT*/',()=>read('studio.js'));
+const art = fs.readFileSync('ui/assets/ferris.webp').toString('base64');
+const themes = fs.readFileSync('templates/themes.json','utf8');
+const html = read('index.html').replace('<!--STYLE-->',()=>read('studio.css'))
+  .replace('/*SCRIPT*/',()=>read('studio.js').replace('/*FERRIS_WEBP*/',art).replace('/*THEME_PRESETS*/[]',themes));
 
 // Set RSI_TEST_CLI to a built rsi.exe for a native serialization check. No
 // packages are built or installed, and the fixture contains no signing keys.
@@ -61,10 +64,57 @@ async function run(browser) {
   };
   assert.deepEqual(await last(),{action:'ready'});
   await init('studio');
+  const catalog=JSON.parse(themes);
+  assert.deepEqual(project.theme,catalog[0].theme);
+  assert.equal(await page.locator('.presets button').count(),catalog.length);
+  const assertArt=async (kind)=>{
+    assert.equal(await page.locator('.wizard .courier').count(),Number(kind==='ferris'));
+    assert.equal(await page.locator('.wizard .art').count(),Number(kind==='package'));
+  };
+  await assertArt('ferris');
+  // Decoding also checks the real CSP, data URI and alpha channel of the embedded portrait.
+  assert.deepEqual(await page.evaluate(async()=>{
+    const img=new Image();
+    img.src=getComputedStyle(document.querySelector('.courier')).backgroundImage.slice(5,-2);
+    await img.decode();
+    const canvas=document.createElement('canvas');
+    canvas.width=canvas.height=24;
+    const ctx=canvas.getContext('2d');
+    ctx.drawImage(img,0,0,24,24);
+    return [img.width,img.height,ctx.getImageData(0,0,1,1).data[3]<40,ctx.getImageData(12,12,1,1).data[3]>200];
+  }),[1024,1536,true,true]);
   await screenshot('studio');
   await page.setViewportSize({width:1024,height:650});
   await screenshot('small');
   await page.setViewportSize({width:1376,height:860});
+  await click('studio-theme');
+  assert.deepEqual(await last(),{action:'studio-theme',theme:'mint'});
+  assert.equal(await page.locator('#dirty').textContent(),'');
+  assert.equal(await btn('undo').isDisabled(),true);
+  await assertArt('ferris');
+  await click('preset:1');
+  await assertArt('package');
+  assert.equal(await bind('theme.welcome_art').inputValue(),'package');
+  assert.equal(await page.locator('.wizard').evaluate(w=>w.style.getPropertyValue('--accent')),'#355DF3');
+  await screenshot('classic');
+  await click('preset:2');
+  await click('save');
+  assert.deepEqual((await last()).project.theme,catalog[2].theme);
+  await receive({type:'result',action:'save',ok:true});
+  await click('studio-theme');
+  assert.deepEqual(await last(),{action:'studio-theme',theme:'ferris'});
+  assert.equal(await page.locator('#dirty').textContent(),'');
+  await bind('theme.welcome_art').selectOption('none');
+  await assertArt('none');
+  await bind('theme.welcome_art').selectOption('ferris');
+  await assertArt('ferris');
+  await click('preset:0');
+  await click('preview');
+  await assertArt('ferris');
+  await click('next');
+  await assertArt('package');
+  await page.keyboard.press('Escape');
+  await init('studio');
   await bind('steps.0.title').fill('보안 테스트 <img src=x> {name}');
   assert.equal(await page.locator('.wizard h1').textContent(),'보안 테스트 <img src=x> '+project.app.name);
   assert.equal(await page.locator('img').count(),0);
@@ -130,9 +180,28 @@ async function run(browser) {
   await click('next');
   assert.equal((await last()).action,'validate');
   await page.setViewportSize({width:820,height:540});
+  for(const layout of ['top','minimal','sidebar']){
+    const sample=structuredClone(project);
+    sample.theme.layout=layout;
+    await page.setViewportSize({width:680,height:470});
+    await init('wizard',{project:sample,detection:fresh});
+    await assertArt('ferris');
+    assert(await page.evaluate(()=>{
+      const rect=sel=>document.querySelector(sel).getBoundingClientRect();
+      const guide=rect('.ferris'), title=rect('.wizard h1'), next=rect('[data-action=next]');
+      const area=rect('.wizard section');
+      return guide.width>100 && guide.height>120 && (guide.right<=title.left || guide.left>=title.right)
+        && (document.querySelector('.wizard.sidebar') || (guide.top>=area.top && guide.bottom<=area.bottom))
+        && next.bottom<=window.innerHeight && next.right<=window.innerWidth;
+    }),layout);
+    await screenshot('welcome-'+layout+'-small');
+  }
+  await page.setViewportSize({width:820,height:540});
   await init('wizard',{certificate:'ab'.repeat(32),trusted:false,detection:fresh});
+  await assertArt('ferris');
   await screenshot('welcome');
   await click('next');
+  await assertArt('package');
   await screenshot('components');
   await click('next');
   await click('browse');
@@ -202,8 +271,12 @@ async function run(browser) {
 
   // Old projects have no packaging keys. MSI settings must round-trip without overwriting EXE content.
   const legacy=structuredClone(project);
+  legacy.theme=structuredClone(catalog[1].theme);
+  delete legacy.theme.welcome_art;
   for(const key of ['package_format','scope','msi_ignore_script','services','drivers','settings','autoupdate']) delete legacy[key];
-  await init('studio',{project:legacy});
+  await init('studio',{project:legacy,studio_theme:'mint'});
+  assert.equal(await page.locator('html').getAttribute('data-studio-theme'),'mint');
+  await assertArt('package');
   await click('tab:project');
   assert.equal(await bind('package_format').inputValue(),'exe');
   assert.equal(await bind('settings.files').inputValue(),'');

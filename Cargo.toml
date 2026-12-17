@@ -1,6 +1,6 @@
 [package]
 name = "rs-installer"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Visual Windows installer authoring, packaging and runtime"
 default-run = "rsi"
@@ -15,6 +15,7 @@ boa_engine = { version = "0.22", default-features = false }
 clap = { version = "4.5", features = ["derive"] }
 command-group = "5"
 hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg", "webp"] }
 msi = "0.11"
 cab = "0.6"
 uuid = { version = "1", features = ["v4", "v5"] }
@@ -34,7 +35,13 @@ rfd = "0.15"
 tao = "0.38"
 wry = "0.58"
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_WinTrust", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_Devices_DeviceAndDriverInstallation", "Win32_System_SystemInformation", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_WinTrust", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_Devices_DeviceAndDriverInstallation", "Win32_System_SystemInformation", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Security", "Win32_System_LibraryLoader"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_StationsAndDesktops", "Win32_Graphics_Gdi"] }
+
+[build-dependencies]
+winresource = "0.1.34"
 
 [profile.dev]
 debug = 0

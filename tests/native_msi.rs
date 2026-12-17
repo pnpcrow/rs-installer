@@ -2,7 +2,13 @@
 #![cfg(windows)]
 use msi::Select;
 use serde_json::{Value, json};
-use std::{env, fs, os::windows::ffi::OsStrExt, path::Path, process::Command};
+use std::{
+    env, fs,
+    io::{Read, Write},
+    os::windows::ffi::OsStrExt,
+    path::Path,
+    process::Command,
+};
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::*;
 
 fn cli(action: &str, path: &Path, args: &[&str], success: bool) -> Value {
@@ -29,6 +35,125 @@ fn cli(action: &str, path: &Path, args: &[&str], success: bool) -> Value {
 }
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+// Check both the physical structured-storage stream and Windows Installer's
+// binary field lookup. A stray stream alone would not populate Installed Apps.
+fn check_product_icon(path: &Path, expected: &[u8]) {
+    let mut package = msi::open(path).unwrap();
+    assert!(package.has_digital_signature());
+    let property = package
+        .select_rows(Select::table("Property"))
+        .unwrap()
+        .find(|row| row["Property"].as_str() == Some("ARPPRODUCTICON"))
+        .unwrap();
+    let name = property["Value"].as_str().unwrap();
+    assert_eq!(name, "RsiApp.ico");
+    let row = package
+        .select_rows(Select::table("Icon"))
+        .unwrap()
+        .next()
+        .unwrap();
+    assert_eq!(row["Name"].as_str(), Some(name));
+    assert_eq!(row["Data"], msi::Value::Binary);
+    let mut bytes = Vec::new();
+    package
+        .read_stream(&format!("Icon.{name}"))
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert!(bytes == expected, "wrong ICO bytes in signed package");
+    let shortcut = package
+        .select_rows(Select::table("Shortcut"))
+        .unwrap()
+        .next()
+        .unwrap();
+    assert_eq!(shortcut["Icon_"], msi::Value::Null);
+    drop(package);
+
+    let file: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let sql = wide("SELECT `Data` FROM `Icon` WHERE `Name` = 'RsiApp.ico'");
+    let (mut db, mut view, mut record) = (0, 0, 0);
+    let mut data = vec![0u8; expected.len() + 1];
+    let mut len = data.len() as u32;
+    // SAFETY: strings are terminated, handles are used only after successful
+    // creation, and len is the allocated buffer length. No installation runs.
+    unsafe {
+        assert_eq!(
+            MsiOpenDatabaseW(file.as_ptr(), MSIDBOPEN_READONLY, &mut db),
+            0
+        );
+        assert_eq!(MsiDatabaseOpenViewW(db, sql.as_ptr(), &mut view), 0);
+        assert_eq!(MsiViewExecute(view, 0), 0);
+        assert_eq!(MsiViewFetch(view, &mut record), 0);
+        assert_eq!(
+            MsiRecordReadStream(record, 1, data.as_mut_ptr(), &mut len),
+            0
+        );
+        MsiCloseHandle(record);
+        MsiCloseHandle(view);
+        MsiCloseHandle(db);
+    }
+    assert!(
+        &data[..len as usize] == expected,
+        "Windows Installer cannot resolve the ICO"
+    );
+}
+
+#[test]
+fn signed_msi_uses_default_or_project_icon_and_detects_icon_tampering() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut p = cli("init", root, &["--package-format", "msi"], true)["project"].take();
+    // A placeholder EXE without icon resources must not prevent packaging.
+    fs::write(root.join("payload/placeholder.exe"), b"test placeholder").unwrap();
+    p["shortcuts"] = json!([{"path":"placeholder.exe","name":"Placeholder","location":"desktop"}]);
+    let build = |p: &Value| {
+        fs::write(root.join("installer.json"), serde_json::to_vec(p).unwrap()).unwrap();
+        let result = cli("build", root, &[], true);
+        let path = Path::new(result["output"].as_str().unwrap());
+        let info = cli("verify", path, &[], true);
+        assert_eq!(
+            info["signature"]["certificate_sha256"],
+            result["signature"]["certificate_sha256"]
+        );
+        result
+    };
+    let default = build(&p);
+    assert_eq!(default["icon"], "default");
+    check_product_icon(
+        Path::new(default["output"].as_str().unwrap()),
+        include_bytes!("../ui/assets/studio.ico"),
+    );
+
+    let source = root.join("brand.ico");
+    image::RgbaImage::from_pixel(32, 32, image::Rgba([20, 100, 240, 255]))
+        .save(&source)
+        .unwrap();
+    let mut icon = fs::read(&source).unwrap();
+    p["icon"] = json!("brand.ico");
+    let custom = build(&p);
+    assert_eq!(custom["icon"], "brand.ico");
+    let path = Path::new(custom["output"].as_str().unwrap());
+    check_product_icon(path, &icon);
+
+    // Change only the icon stream, retaining the Authenticode signature itself.
+    *icon.last_mut().unwrap() ^= 1;
+    let mut db = msi::open_rw(path).unwrap();
+    db.write_stream("Icon.RsiApp.ico")
+        .unwrap()
+        .write_all(&icon)
+        .unwrap();
+    db.flush().unwrap();
+    drop(db);
+    assert!(msi::open(path).unwrap().has_digital_signature());
+    let failure = cli("verify", path, &[], false);
+    assert!(
+        failure["error"]
+            .as_str()
+            .unwrap()
+            .contains("Authenticode verification failed")
+    );
 }
 
 fn probe(package: &Path, condition: &str, owner: &str) {

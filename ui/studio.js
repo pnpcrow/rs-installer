@@ -126,7 +126,7 @@ const language=()=>project.wizard_language==='en'?'en':'ko';
 const t=key=>wizardText[language()][key];
 const dialogText=key=>host.mode==='wizard'||preview?t(key):wizardText.ko[key];
 const sourceIcons = {local:'directory',download:'install',build:'script'};
-const layouts = {sidebar:'사이드바',top:'상단',minimal:'미니멀'};
+const layouts = {sidebar:'사이드바',top:'상단',minimal:'미니멀',poster:'포스터'};
 const presets=/*THEME_PRESETS*/[];
 const colorKeys=['accent','sidebar','background','foreground'];
 const palette=Object.fromEntries(colorKeys.map(key=>[key,presets[0].theme[key]]));
@@ -144,11 +144,7 @@ function styleVars(input) {
   return `${colors.join(';')};--radius:${Math.min(Math.max(Number(theme.radius)||0,0),40)}px;--family:'${font}'`;
 }
 function brandLogo() {
-  return `<svg width="30" height="32" viewBox="0 0 30 32" fill="none" aria-hidden="true">
-    <path fill="#9FFCE1" d="M1 8 15 0l14 8-14 8z"/>
-    <path fill="#51DBAF" d="M1 11l14 8 14-8v5l-14 8-14-8z"/>
-    <path fill="#20AD90" d="M1 19l14 8 14-8v5l-14 8-14-8z"/>
-  </svg>`;
+  return `/*STUDIO_MARK*/`;
 }
 function ferris() {
   return `<div class="ferris" aria-hidden="true">
@@ -316,7 +312,7 @@ function wizardContents(step) {
       <div id="detection" aria-live="polite">${wiz.detection?h(operationLabel()):''}</div>`;
     case 'review': return review();
     case 'install': return `<div id="progress">${renderProgress()}</div>`;
-    case 'welcome':return `<div class="publisher">${icon('modules',22)}
+    case 'welcome':return `<div class="publisher">${appIcon(22)}
       <div><strong>${h(project.app.name)}</strong><span>${h(project.app.publisher)} · v${h(project.app.version)}</span></div></div>`;
     default:return '';
   }
@@ -328,6 +324,19 @@ function renderProgress() {
     <div class="meter" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
     <pre class="events" aria-live="polite">${h(sample?t('preparing'):wiz.events.slice(-20).join('\n'))}</pre>`;
 }
+function appIcon(size) {
+  return host.icon_preview ? `<span class="app-icon" style="width:${size}px;height:${size}px" aria-hidden="true"></span>` : icon('modules',size);
+}
+function windowControls() {
+  const en=language()==='en';
+  const inPreview=host.mode==='studio';
+  return `<div class="window-tools">
+    <div class="drag-region" aria-hidden="true"></div>
+    ${button('window-minimize','minus','',en?'Minimize':'최소화','',inPreview)}
+    ${button('window-maximize','screen','',en?'Maximize or restore':'최대화 또는 복원','',inPreview)}
+    ${button('window-close','close','',en?'Close':'닫기')}
+  </div>`;
+}
 function wizard(index) {
   const {theme} = project;
   const {steps} = wiz;
@@ -337,7 +346,9 @@ function wizard(index) {
   const finish = step.kind==='finish' || wiz.done;
   const installing = step.kind==='install';
   const layout = Object.hasOwn(layouts,theme.layout) ? theme.layout : 'sidebar';
-  const art=step.kind==='welcome' ? (theme.welcome_art??'package') : 'package';
+  const poster=layout==='poster';
+  const backdrop=theme.backdrop==='ferris'||(theme.backdrop==='image' && host.background_preview);
+  const art=poster||backdrop?'none':step.kind==='welcome' ? (theme.welcome_art??'package') : 'package';
   const guide=art==='ferris';
   const rustPalette=theme.accent.toUpperCase()===palette.accent && theme.sidebar.toUpperCase()===palette.sidebar;
   const committing=steps[index+1]?.kind==='install';
@@ -348,14 +359,22 @@ function wizard(index) {
     || (step.kind==='components' && !selection().length) || (step.kind==='directory' && !wiz.directory.trim())
     || (step.kind==='review' && !wiz.allowBuild && needsBuildConsent());
   const label = t(step.kind);
-  return `<article lang="${language()}" class="wizard ${layout}${guide?' with-ferris':''}${rustPalette?' rust-palette':''}" style="${h(styleVars(theme))}">
+  const classes=['wizard',layout,guide&&'with-ferris',rustPalette&&'rust-palette',
+    theme.chromeless&&'chromeless',backdrop&&'has-backdrop',
+    poster&&theme.content_position==='left'&&'content-left'].filter(Boolean).join(' ');
+  const pos=['left','right','center'].includes(theme.image_position)?theme.image_position:'auto';
+  const bg=backdrop?`<div aria-hidden="true" class="backdrop ${theme.backdrop==='ferris'?'builtin':'custom'} ${theme.image_fit==='cover'?'cover':'contain'} pos-${pos}"></div>`:'';
+  return `<article lang="${language()}" class="${classes}" style="${h(styleVars(theme))}">
+    ${bg}
+    ${theme.chromeless?windowControls():''}
     <aside>
-      <div class="product">${icon('modules',24)}<b>${h(project.app.name)}</b></div>
+      <div class="product">${appIcon(24)}<b>${h(project.app.name)}</b></div>
       ${layout==='sidebar' && art!=='none' ? (guide?ferris():artwork()):''}
       <span class="version">v${h(project.app.version)}</span>
     </aside>
     <div class="wizard-main">
       <header>
+        ${poster?`<b class="poster-brand">${appIcon(19)}<span>${h(project.app.name)}</span></b>`:''}
         <span>${String(index+1).padStart(2,'0')} / ${String(steps.length).padStart(2,'0')}</span>
         <div>${steps.map((_,i)=>`<i class="${i<=index?'passed':''}"></i>`).join('')}</div>
       </header>
@@ -480,6 +499,10 @@ function finishInstall() {
 }
 function wizardAction(key, arg, el) {
   switch(key) {
+    case 'window-close':return closeWindow();
+    case 'window-minimize':case 'window-maximize':
+      if(host.mode==='wizard' && project.theme.chromeless) send(key);
+      return;
     case 'mode':
       if(!wiz.detection?.choices.includes(el.value)) return;
       chooseMode(el.value);
@@ -611,9 +634,10 @@ function navigatorPanel() {
   </div>`;
 }
 function previewFrame(index,id) {
-  return `<div class="preview-frame">
-    <div class="window-caption">${icon('modules',14)}
-      <span>${h(project.app.name)} ${language()==='en'?'Setup':'설치'}</span><div class="spacer"></div>${icon('minus',14)}${icon('close',14)}</div>
+  const chrome=project.theme.chromeless;
+  return `<div class="preview-frame${chrome?' borderless':''}">
+    ${chrome?'':`<div class="window-caption">${appIcon(16)}
+      <span>${h(project.app.name)} ${language()==='en'?'Setup':'설치'}</span><div class="spacer"></div>${icon('minus',14)}${icon('close',14)}</div>`}
     <div id="${id}" ${id==='canvas-view'?'inert':''}>${wizard(index)}</div>
   </div>`;
 }
@@ -652,13 +676,77 @@ function field(path,label,type='text',hint='',choices={},disabled=false) {
     ${type==='list'?'data-list="1"':''} value="${h(type==='list'?val.join(', '):val)}" placeholder="${h(hint)}" spellcheck="false">`;
   return `<label class="field">${h(label)}${input}</label>`;
 }
+function assetPreview(value) {
+  return typeof value==='string' && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)?value:'';
+}
+// Paths participate in undo. The decoded previews stay out of the project
+// and history, and are delivered by the native host only.
+const assetCache=new Map();
+let assetRevision=0;
+let autoSources='';
+function iconInputs() {
+  return JSON.stringify([project.autoupdate?.executable,project.shortcuts,
+    project.modules.map(({kind,path,target,required,selected})=>[kind,path,target,required,selected])]);
+}
+function imageVariable(kind,src) {
+  document.documentElement.style.setProperty('--project-'+kind,src?'url("'+src+'")':'none');
+}
+function cacheAsset(kind,path,preview) {
+  const src=assetPreview(preview);
+  const key=kind+':'+path;
+  assetCache.delete(key);
+  if(src) assetCache.set(key,src);
+  if(assetCache.size>4) assetCache.delete(assetCache.keys().next().value);
+  host[kind+'_preview']=src;
+  imageVariable(kind,src);
+}
+function refreshAssets() {
+  autoSources=iconInputs();
+  if(host.mode==='studio') send('refresh-assets',{project,revision:++assetRevision});
+}
+function syncAssets() {
+  assetRevision++;
+  let missing=false;
+  for(const [kind,path] of [['icon',project.icon],['background',project.theme.background_image]]){
+    const url=assetCache.get(kind+':'+path)||'';
+    host[kind+'_preview']=url;
+    imageVariable(kind,url);
+    if(!url && (path || kind==='icon')) missing=true;
+  }
+  if(missing) refreshAssets();
+}
+function backdropSettings(style) {
+  const poster=style.layout==='poster';
+  const hasBackdrop=style.backdrop && style.backdrop!=='none';
+  const path=style.background_image;
+  const selected=style.backdrop==='image';
+  return `<div class="backdrop-controls">
+    <div class="backdrop-source" data-asset="background">
+      ${field('theme.backdrop','배경 이미지','select','',{none:'없음',ferris:'페리스',image:'이미지 파일'})}
+      ${button('pick-asset:background','open','파일 선택','배경 이미지 파일 선택','outline')}
+      ${path?`<div class="asset-path">
+        <span title="${h(path)}" tabindex="0">${h(path)}</span>
+        ${!selected?'<small title="배경 이미지에서 이미지 파일을 선택하면 다시 사용할 수 있습니다.">미사용</small>':''}
+        ${button('clear-asset:background','close','','배경 이미지 지정 해제','danger')}
+      </div>`:selected?'<small>배경에 사용할 파일을 선택하세요.</small>':''}
+    </div>
+    ${hasBackdrop?`<div class="cols">
+      ${field('theme.image_fit','이미지 크기','select','',{contain:'맞추기',cover:'채우기'})}
+      ${field('theme.image_position','이미지 위치','select','',{auto:'자동',left:'왼쪽',center:'가운데',right:'오른쪽'})}
+    </div>`:''}
+    ${poster?field('theme.content_position','본문 위치','select','',{right:'오른쪽',left:'왼쪽'}):
+      !hasBackdrop?field('theme.welcome_art','시작 일러스트','select','',{ferris:'꼬마 페리스',package:'패키지 · 사이드바',none:'없음'}):''}
+  </div>`;
+}
 function inspector() {
   const step=project.steps[page], path=`steps.${page}.`;
   const style=project.theme;
   const selected=presetName(style);
   const fontOptions=Object.fromEntries([...fonts,style.font].map(name=>[name,name]));
-  return `<div class="inspector">
-    <div class="heading">${icon('project',16)}<strong>단계 속성</strong></div>
+  const expanded=$('.step-settings')?.open??true;
+  return `<div class="inspector design-inspector">
+    <details class="step-settings" ${expanded?'open':''}>
+    <summary class="heading">${icon('project',16)}<strong>단계 속성</strong><div class="spacer"></div>${icon('down',15)}</summary>
     ${!step?'':`<div class="group">
       ${field(path+'title','제목')}
       ${field(path+'body',step.kind==='license'?'사용권 전문':'본문','area')}
@@ -666,14 +754,16 @@ function inspector() {
       <details class="tokens"><summary>사용 가능한 변수</summary>
         <p>{name}　{version}　{publisher}<br>{description}　{directory}</p></details>
     </div>`}
+    </details>
     <div class="heading">${icon('theme',16)}<strong>전체 테마</strong><div class="spacer"></div><span id="preset-name">${selected}</span></div>
     <div class="group">
       <div class="presets" role="group" aria-label="테마 템플릿">${presets.map(({name,theme:{accent,sidebar,welcome_art}},i)=>
         `<button data-action="preset:${i}" title="${name} · ${welcome_art==='ferris'?'페리스':'패키지'} 일러스트" aria-label="${name}" aria-pressed="${name===selected}"
           style="background:linear-gradient(135deg,${sidebar} 49%,${accent} 50%)">${icon('check',15)}</button>`).join('')}</div>
-      ${field('theme.welcome_art','시작 일러스트','select','',{ferris:'꼬마 페리스',package:'패키지 · 사이드바',none:'없음'})}
-      <div class="layouts">${Object.entries(layouts).map(([key,name])=>
-        `<button data-action="layout:${key}" class="${style.layout===key?'selected':''}"><i class="sample-${key}"></i>${name}</button>`).join('')}</div>
+      <div class="layouts" role="group" aria-label="화면 배치">${Object.entries(layouts).map(([key,name])=>
+        `<button data-action="layout:${key}" aria-pressed="${style.layout===key}" class="${style.layout===key?'selected':''}"><i class="sample-${key}"></i>${name}</button>`).join('')}</div>
+      ${field('theme.chromeless','창 테두리와 제목 표시줄 숨기기','bool')}
+      ${backdropSettings(style)}
       <div class="colors">${field('theme.accent','강조색','color')+field('theme.sidebar','배너','color')
         +field('theme.background','배경','color')+field('theme.foreground','본문','color')}</div>
       ${field('theme.radius','모서리 반경','range')+field('theme.font','글꼴','select','',fontOptions)}
@@ -740,9 +830,24 @@ function packageOptions() {
       info('EXE는 현재 사용자용으로 설치합니다. 모든 사용자에게 배포하거나 서비스를 등록하려면 MSI를 선택하세요.')}
   </section>`;
 }
+function iconSettings() {
+  const src=assetPreview(host.icon_preview);
+  const path=project.icon;
+  return `<div class="app-icon-settings" data-asset="icon">
+    <div class="icon-preview">${src?`<img alt="앱 아이콘 미리 보기" src="${src}">`:icon('modules',24)}</div>
+    <div class="asset-caption">
+      <strong>앱 아이콘${path?'':' · 자동 선택'}</strong>
+      ${path?`<span title="${h(path)}" tabindex="0">${h(path)}</span>`:
+        '<small>로컬 EXE의 아이콘을 우선 사용하며, 없으면 Studio 아이콘을 사용합니다.</small>'}
+    </div>
+    ${button('pick-asset:icon','open','PNG 또는 ICO 선택','앱 아이콘 선택 (PNG, ICO)','outline')}
+    ${button('clear-asset:icon','refresh','자동 선택','아이콘 지정 해제 후 자동 선택','',!path)}
+  </div>`;
+}
 function appSettings() {
   return `<section id="app-settings">
     <h2>${projectSections['app-settings']}</h2>
+    ${iconSettings()}
     <div class="cols">${field('app.name','제품 이름')+field('app.version',isMsi()?'버전 · 최대 255.255.65535':'버전')+field('app.id','제품 ID')
       +field('app.publisher','게시자')+field('app.install_dir','기본 경로 · '+installBase()+' 하위')+field('script','EXE 스크립트 파일')}</div>
     ${field('app.description','제품 설명','area')}
@@ -961,7 +1066,7 @@ function insertHook(name) {
 function updateCanvas() {
   const stage=$('#stage');
   if(!stage) return;
-  const scale=zoom || Math.min((stage.clientWidth-42)/820,(stage.clientHeight-50)/572,1.15);
+  const scale=zoom || Math.min((stage.clientWidth-42)/820,(stage.clientHeight-50)/(project.theme.chromeless?540:572),1.15);
   $('#stage .preview-frame').style.zoom=Math.max(.25,scale);
   $('#zoom').textContent=Math.round(scale*100)+'%';
 }
@@ -1078,6 +1183,7 @@ function undo(dir) {
   if(!history[position+dir]) return;
   position+=dir;
   ({project,script}=JSON.parse(history[position]));
+  syncAssets();
   item=Math.max(0,Math.min(project.modules.length-1,item));
   page=Math.max(0,Math.min(project.steps.length-1,page));
   lastEdit='';
@@ -1172,7 +1278,10 @@ function studioAction(key,arg,idx) {
       return render();
     case 'log':outputOpen=!outputOpen; return renderLog();
     case 'clear':output=[];return renderLog();
-    case 'tab':tab=arg;resetWizard();return render(false);
+    case 'tab':
+      tab=arg;
+      if(!project.icon && (tab==='design'||tab==='project') && autoSources!==iconInputs()) refreshAssets();
+      resetWizard();return render(false);
     case 'jump':case 'section':
       $('.project-sheet').dataset.target=arg;
       document.getElementById(arg).scrollIntoView({block:'start'});
@@ -1181,11 +1290,20 @@ function studioAction(key,arg,idx) {
     case 'menu':break;
     case 'add-step':addStep(arg);break;
     case 'add-module':addModule();break;
-    case 'layout':project.theme.layout=arg;break;
+    case 'layout': {
+      const style=project.theme;
+      if(arg==='poster' && style.layout!=='poster' && style.backdrop==='none'){
+        Object.assign(style,{backdrop:'ferris',image_position:'auto',content_position:'right',image_fit:'contain'});
+      } else if(style.layout==='poster' && arg!=='poster') {
+        style.backdrop='none';
+      }
+      style.layout=arg;
+      break;
+    }
     case 'preset': {
       // Keep the author's layout and typography when switching palettes.
-      const {layout,font}=project.theme;
-      Object.assign(project.theme,presets[arg].theme,{layout,font});
+      const {accent,sidebar,background,foreground,welcome_art,radius}=presets[arg].theme;
+      Object.assign(project.theme,{accent,sidebar,background,foreground,welcome_art,radius});
       break;
     }
     case 'up':case 'down':return move(current,current+(key==='up'?-1:1));
@@ -1198,6 +1316,16 @@ function studioAction(key,arg,idx) {
       zoom=key==='fit'?0:Math.min(1.5,Math.max(.25,parseFloat($('#zoom').textContent)/100+(key==='smaller'?-.1:.1)));
       return updateCanvas();
     case 'hook':return insertHook(arg);
+    case 'pick-asset':return send('pick-asset',{kind:arg});
+    case 'clear-asset':
+      if(arg==='icon') {
+        project.icon=host.icon_preview='';
+        refreshAssets();
+      } else {
+        project.theme.background_image=host.background_preview='';
+        if(project.theme.backdrop==='image') project.theme.backdrop='none';
+      }
+      break;
     case 'pick-folder':case 'pick-file':
       picker='modules.'+item+'.path';return send('pick',{folder:key==='pick-folder'});
     case 'pick-driver':
@@ -1225,6 +1353,12 @@ function studioAction(key,arg,idx) {
   }
 }
 
+document.addEventListener('mousedown',e=>{
+  if(host?.mode==='wizard' && project.theme.chromeless && e.button===0 && e.target.closest('.drag-region')){
+    e.preventDefault();
+    send(e.detail===2?'window-maximize':'window-drag');
+  }
+});
 document.addEventListener('click',e=>{
   const el=e.target.closest('[data-action]');
   if(!el || el.disabled || el.tagName==='INPUT') {
@@ -1299,6 +1433,11 @@ document.addEventListener('input',e=>{
     });
   }
   remember(path);
+  if(path==='theme.backdrop'||path==='theme.chromeless') {
+    render();
+    $(`[data-bind="${path}"]`)?.focus({preventScroll:true});
+    return;
+  }
   if(['kind','archive','package_format','scope','start'].includes(key)) return render();
   if((path.startsWith('requirements.') || path==='app.id') && $('#msi-issues')) {
     $('#msi-issues').innerHTML=msiIssues().map(text=>info(text,true)).join('');
@@ -1373,11 +1512,19 @@ window.receive = data => {
   if(data.type==='init') {
     host=data;
     project=data.project;
+    project.icon??='';
+    project.theme={chromeless:false,backdrop:'none',background_image:'',image_fit:'contain',
+      image_position:'auto',content_position:'right',...project.theme};
+    assetCache.clear();
+    assetRevision++;
+    cacheAsset('icon',project.icon,data.icon_preview);
+    cacheAsset('background',project.theme.background_image,data.background_preview);
     document.documentElement.dataset.studioTheme=host.mode==='studio' && data.studio_theme==='mint'?'mint':'ferris';
     project.theme.welcome_art??='package';
     project.settings??={};
     project.settings.files??=[];
     if(host.mode==='studio') project.autoupdate={...autoUpdateDefaults,...project.autoupdate};
+    autoSources=iconInputs();
     document.documentElement.lang=host.mode==='wizard'?language():'ko';
     const partial=project.app.install_dir.replaceAll('/','\\');
     if (partial && host.directory?.endsWith(partial)) host.base=host.directory.slice(0,-partial.length);
@@ -1418,6 +1565,32 @@ window.receive = data => {
         probeDirectory(data.data,true);
       }
       else if(!data.ok && data.message) return notice(data.message);
+    } else if(data.action==='refresh-assets' && host.mode==='studio') {
+      if(!data.ok || data.revision!==assetRevision) return;
+      cacheAsset('icon',project.icon,data.data.icon_preview);
+      cacheAsset('background',project.theme.background_image,data.data.background_preview);
+      updatePreview();
+      const row=$('[data-asset=icon]');
+      if(row) row.outerHTML=iconSettings();
+    } else if(data.action==='pick-asset' && host.mode==='studio') {
+      if(!data.ok) return data.message && notice(data.message);
+      if(!data.data) return;
+      const {kind,path,preview}=data.data;
+      if(!['icon','background'].includes(kind) || typeof path!=='string' || !path) return;
+      const src=assetPreview(preview);
+      assetRevision++;
+      if(kind==='icon') {
+        project.icon=path;
+        host.icon_preview=src;
+      } else {
+        project.theme.background_image=path;
+        project.theme.backdrop='image';
+        host.background_preview=src;
+      }
+      cacheAsset(kind,path,src);
+      remember();
+      resetWizard();
+      render();
     } else if(data.action==='pick') {
       if(data.ok && data.data && picker) {
         const [obj,key]=ref(picker);

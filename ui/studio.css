@@ -83,10 +83,7 @@ pre,code {font-family:var(--mono); white-space:pre-wrap; word-break:break-word; 
 }
 .topbar {background:var(--surface);padding:0 16px;gap:4px;border-bottom:1px solid var(--line)}
 .logo {gap:9px;color:var(--heading);margin-right:6px;white-space:nowrap}
-.logo svg {width:23px;height:27px}
-.logo svg>path:nth-child(1) {fill:var(--logo-top)}
-.logo svg>path:nth-child(2) {fill:var(--logo-middle)}
-.logo svg>path:nth-child(3) {fill:var(--logo-base)}
+.logo svg {width:30px;height:30px}
 .logo strong {font-size:17px;letter-spacing:-.3px;font-weight:650}
 .logo span {font-size:10px;letter-spacing:1.4px;color:var(--studio-highlight);font-weight:700}
 .file {max-width:22vw;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;margin-left:5px;color:var(--title)}
@@ -127,6 +124,12 @@ pre,code {font-family:var(--mono); white-space:pre-wrap; word-break:break-word; 
 .studio .nav-item.dropping {border-top:2px solid var(--studio-highlight)}
 .actions {padding:8px 12px;border-top:1px solid var(--line)}
 .inspector {width:clamp(267px,21vw,342px);border-left:1px solid var(--line);overflow:auto}
+.design-inspector .heading {height:44px}
+.design-inspector .group {gap:11px;padding-bottom:16px}
+.step-settings {font-size:inherit;color:inherit;border-bottom:1px solid var(--line)}
+.step-settings>summary:hover {background:var(--control)}
+.step-settings:not([open])>summary>.i:last-child {transform:rotate(-90deg)}
+.step-settings textarea {height:80px;min-height:50px}
 .group {padding:0 17px 19px;display:flex;flex-direction:column;gap:12px}
 .group:not(:last-child) {border-bottom:1px solid var(--line)}
 .field {display:flex;flex-direction:column;gap:6px;color:var(--label);font-size:12px;min-width:0}
@@ -142,13 +145,34 @@ pre,code {font-family:var(--mono); white-space:pre-wrap; word-break:break-word; 
 .presets button:focus-visible {outline:2px solid var(--studio-highlight);outline-offset:2px}
 #preset-name {color:var(--studio-highlight);font-size:12px}
 .studio-switch {color:var(--studio-highlight)}
-.layouts {grid-template-columns:repeat(3,1fr);gap:6px}
-.layouts button {height:60px;font-size:11px;flex-direction:column;padding:0;gap:6px;
+.layouts {grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.layouts button {height:56px;font-size:11px;flex-direction:column;padding:0;gap:5px;
   border-color:var(--field-border);color:var(--label)}
 .layouts i {position:relative;width:29px;height:19px;border-radius:3px;border:1.5px solid currentColor}
 .layouts i:before {content:"";position:absolute;inset:0 auto 0 0;width:8px;background:currentColor;opacity:.8}
 .layouts .sample-top:before {width:100%;height:5px}
 .layouts .sample-minimal:before {display:none}
+.layouts .sample-poster:before {inset:auto 1px 1px 1px;width:auto;height:11px;
+  clip-path:polygon(0 100%,37% 10%,58% 65%,73% 38%,100% 100%)}
+.layouts .sample-poster:after {content:"";position:absolute;top:2px;right:4px;width:4px;height:4px;
+  border-radius:50%;background:currentColor}
+.design-inspector .checkbox {font-size:12px;color:var(--label);gap:9px}
+.backdrop-controls {display:grid;gap:10px;padding:11px 0 13px;border-block:1px solid var(--line)}
+.backdrop-source {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:7px}
+.backdrop-source .outline {height:34px;padding:0 9px;font-size:12px}
+.backdrop-source>small,.asset-path {grid-column:1/-1}
+.asset-path {display:flex;gap:6px;align-items:center;min-width:0}
+.asset-path>span,.asset-caption>span {display:block;min-width:0;flex:1;font:12px/1.6 var(--mono);
+  color:var(--label);user-select:text;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.asset-path>span:focus,.asset-caption>span:focus {white-space:normal;outline:1px solid var(--studio-highlight)}
+.asset-path .square {flex:none;width:25px;height:25px}
+.asset-path small {white-space:nowrap}
+.app-icon-settings {display:grid;grid-template-columns:48px minmax(0,1fr) auto auto;gap:12px;
+  align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:13px 14px}
+.asset-caption {display:grid;gap:4px;min-width:0}
+.icon-preview {display:grid;place-items:center;width:48px;height:48px;border:1px solid var(--line);
+  border-radius:8px;color:var(--dim);background:repeating-conic-gradient(var(--deep) 0 25%,var(--control) 0 50%) 0 0/12px 12px}
+.icon-preview img {width:36px;height:36px;object-fit:contain}
 .colors,.cols {grid-template-columns:repeat(2,minmax(0,1fr))}
 .swatch {display:flex;align-items:center;position:relative}
 .swatch input[type=text] {font:12px var(--mono);padding-left:34px;padding-right:1px}
@@ -167,6 +191,7 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .preview-frame {width:820px;height:572px;display:flex;flex-direction:column;
   flex:none;border-radius:12px;overflow:hidden;background:#fff;margin:auto;
   box-shadow:0 24px 64px #0006,0 4px 20px #0003,0 0 0 1px #ffffff18}
+.preview-frame.borderless {height:540px}
 .window-caption {padding:0 15px;height:32px;gap:9px;color:#313848;background:#f6f7fa;
   font:12px "Malgun Gothic",sans-serif;border-bottom:1px solid #1113}
 .window-caption span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:75%}
@@ -289,6 +314,7 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 /* Shared renderer for the installed wizard and Studio's editable preview. */
 #wizard,#canvas-view {height:100%;min-height:0;flex:1}
 .wizard {
+  position:relative;isolation:isolate;overflow:hidden;
   height:100%;display:flex;color-scheme:light;line-height:1.6;font-size:14px;
   color:var(--foreground);background:var(--background);
   font-family:var(--family),"Segoe UI",sans-serif;
@@ -299,7 +325,7 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 }
 .wizard>aside {
   position:relative;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;
-  flex:none;width:32%;padding:34px 30px;color:var(--on-sidebar);background:var(--sidebar);
+  flex:none;width:38%;padding:28px 26px;color:var(--on-sidebar);background:var(--sidebar);
   background-image:radial-gradient(ellipse 120% 68% at 10% 94%,color-mix(in srgb,var(--accent) 92%,transparent),transparent),
                    radial-gradient(ellipse 75% 48% at 100% 14%,color-mix(in srgb,var(--accent) 46%,transparent),transparent);
 }
@@ -309,13 +335,14 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .art {position:absolute;width:111%;top:50%;left:50%;transform:translate(-50%,-50%)}
 /* The portrait is a transparent cutout. Anchor its cropped lower edge to
    the panel, with space reserved for the app name even at the minimum size. */
+.wizard.sidebar>aside {justify-content:flex-start}
 .with-ferris.sidebar>aside {
-  width:38%;padding:28px 26px;justify-content:flex-start;
   background-image:radial-gradient(ellipse 92% 71% at 50% 72%,
     color-mix(in srgb,var(--accent) 60%,white),var(--accent) 46%,transparent 92%);
 }
-.with-ferris.sidebar .product {line-height:1.35}
-.with-ferris.sidebar .version {margin:3px 0 0 34px;opacity:.92}
+.sidebar .product {line-height:1.35}
+.sidebar .version {margin:3px 0 0 34px;opacity:.92}
+.sidebar .art {top:55%;width:min(106%,55vh);max-height:calc(100% - 115px)}
 .ferris {position:relative;isolation:isolate;overflow:hidden;pointer-events:none}
 .with-ferris.sidebar .ferris {position:absolute;inset:92px 0 0}
 .ferris .courier,.ferris>svg {position:absolute;inset:0;height:100%;width:100%}
@@ -338,9 +365,6 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .wizard section>.ferris .rays {
   width:100%;aspect-ratio:auto;inset:16% 0 0;transform:none;border-radius:110px 110px 0 0;box-shadow:none;
   background:linear-gradient(155deg,var(--splash),color-mix(in srgb,var(--accent) 55%,var(--background)));
-}
-.sidebar.rust-palette:not(.with-ferris)>aside::after {
-  content:"";position:absolute;inset:76% 0 0;background:linear-gradient(transparent,var(--sidebar))
 }
 .rust-palette .version {opacity:1}
 .wizard.top,.wizard.minimal {flex-direction:column}
@@ -421,6 +445,88 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .meter-caption {justify-content:space-between;font-size:13px}
 .meter {overflow:hidden;height:8px;background:var(--line);border-radius:var(--radius);margin:8px 0 16px}
 .meter i {display:block;background:var(--accent);height:100%}
+
+/* The same frame dimensions and image positioning apply to every step,
+   including maintenance, progress, and completion. */
+.app-icon {background:var(--project-icon) center/contain no-repeat;display:inline-block;flex:none}
+.wizard .window-tools {position:absolute;inset:0 0 auto;display:flex;align-items:center;z-index:5;height:34px}
+.window-tools .drag-region {flex:1;height:100%;cursor:move}
+.wizard .window-tools button {
+  width:41px;height:31px;min-width:0;padding:0;border-radius:6px;
+  background:color-mix(in srgb,var(--background) 82%,transparent);color:var(--foreground)
+}
+.wizard .window-tools button:hover:not(:disabled) {background:var(--soft)}
+.wizard .window-tools [data-action=window-close]:hover:not(:disabled) {background:#c42b1c;color:white}
+.wizard .window-tools button:disabled {opacity:.78}
+.wizard.chromeless:not(.poster,.top) header {padding-top:40px}
+.wizard.chromeless.top>aside {padding-right:146px}
+.wizard.chromeless.top .window-tools button {color:var(--on-sidebar);background:transparent}
+.wizard.chromeless.top .window-tools button:hover:not(:disabled) {background:#0003}
+.wizard .backdrop {
+  --side:center;position:absolute;inset:0;background:var(--project-background) var(--side) center/contain no-repeat;
+  pointer-events:none;z-index:-1
+}
+.wizard .backdrop.builtin {background-image:var(--ferris-image);background-position:var(--side) bottom}
+.wizard .backdrop.cover {background-size:cover}
+.wizard .backdrop.pos-right,.wizard.poster.content-left .backdrop.pos-auto {--side:right}
+.wizard .backdrop.pos-left,.wizard.poster:not(.content-left) .backdrop.pos-auto,
+  .wizard.sidebar .backdrop.pos-auto {--side:left}
+.wizard.sidebar .backdrop.pos-auto.contain {right:62%;--side:center}
+.wizard.has-backdrop.sidebar>aside {
+  background:linear-gradient(180deg,var(--sidebar),color-mix(in srgb,var(--sidebar) 80%,transparent) 11%,transparent 33%)
+}
+.wizard.has-backdrop:not(.poster) .wizard-main {
+  background:color-mix(in srgb,var(--background) 86%,transparent)
+}
+.wizard.has-backdrop.sidebar .backdrop.pos-auto.contain.builtin {top:85px}
+.wizard.poster>aside {display:none}
+.wizard.poster {
+  --gap:clamp(12px,2.6%,28px);
+  --pane:clamp(345px,53%,720px);
+  justify-content:flex-end;
+}
+.wizard.poster.content-left {justify-content:flex-start}
+.wizard.poster:has(.builtin) {
+  background:radial-gradient(ellipse at 35% 58%,var(--background) 22%,var(--splash) 86%);
+}
+.wizard.poster:has(.builtin)::before {
+  content:"";position:absolute;z-index:-2;width:59%;aspect-ratio:1;left:-9%;bottom:-12%;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 58%,var(--background)),var(--accent));
+  border-radius:50%;box-shadow:0 0 0 14px var(--splash),0 0 0 15px color-mix(in srgb,var(--accent) 36%,transparent)
+}
+.wizard.poster.content-left:has(.builtin)::before {left:auto;right:-9%}
+.wizard.poster .backdrop.pos-auto.contain {
+  right:calc(var(--pane) + var(--gap));left:0;
+}
+.wizard.poster.content-left .backdrop.pos-auto.contain {right:0;left:calc(var(--pane) + var(--gap))}
+.wizard.poster .backdrop.pos-auto.contain {background-position:center center}
+.wizard.poster .backdrop.builtin.pos-auto.contain {background-position:center bottom;top:4%}
+.wizard.poster.chromeless.content-left .backdrop.pos-auto.contain {top:38px}
+.wizard.poster .wizard-main {
+  flex:none;width:var(--pane);padding:0 clamp(18px,3.4%,38px);margin:var(--gap);
+  border:1px solid color-mix(in srgb,var(--foreground) 9%,transparent);
+  border-radius:var(--radius);
+  background:color-mix(in srgb,var(--background) 93%,transparent);
+  box-shadow:0 6px 35px color-mix(in srgb,var(--sidebar) 11%,transparent)
+}
+.wizard.poster.chromeless .wizard-main {margin-top:max(38px,var(--gap))}
+.wizard.poster header {padding:18px 0 8px;gap:12px}
+.wizard.poster .poster-brand {display:flex;gap:8px;align-items:center;min-width:0;max-width:53%}
+.wizard.poster .poster-brand span {font:600 14px var(--family),sans-serif;color:var(--foreground);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wizard.poster header div {min-width:35px;gap:3px}
+.wizard.poster section {padding:10px 0}
+.wizard.poster h1 {font-size:23px}
+.wizard.poster section>div {gap:13px}
+.wizard.poster .publisher {margin-top:0;padding:12px 14px}
+.wizard.poster footer {padding:14px 0;gap:4px}
+.wizard.poster footer button:not(.primary) {padding:0 6px}
+.wizard.poster footer .primary {padding:0 13px;min-width:76px;gap:7px}
+.wizard.poster .review {grid-template-columns:58px minmax(0,1fr)}
+.wizard.poster .location {flex-wrap:wrap}
+.wizard.poster .location input {min-width:105px;flex:1}
+.wizard.poster .detected {gap:4px 7px}
+.wizard.poster .detected button.secondary {max-width:104px;white-space:normal;line-height:1.25}
 .events {color:var(--muted);max-height:95px;overflow:auto;font-size:12px}
 dialog {width:420px;max-width:90%;max-height:85%;overflow:auto;background:var(--surface);
   color:var(--text);padding:22px;border:1px solid #424957;border-radius:12px;box-shadow:0 14px 45px #0006}

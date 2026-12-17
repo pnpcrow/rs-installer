@@ -1,7 +1,9 @@
 mod app_process;
+mod assets;
 mod driver;
 mod engine;
 mod hooks;
+mod icons;
 mod integration;
 #[cfg(windows)]
 mod locked;

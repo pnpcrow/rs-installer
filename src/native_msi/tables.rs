@@ -1,6 +1,6 @@
 //! Windows Installer database tables. Schema descriptors use Windows Installer's
 //! IDT type notation (upper-case = nullable) with * marking a primary key.
-use super::{CAB, Entry, family, guid, identifier, key, product};
+use super::{CAB, Entry, PRODUCT_ICON, family, guid, identifier, key, product};
 use crate::model::{Project, Scope, ServiceAccount, ServiceStart, relative};
 use V::Null as N;
 use anyhow::{Context, Result, ensure};
@@ -100,6 +100,7 @@ fn define(
             b'i' if size == 2 => c.int16(),
             b'i' => c.int32(),
             b'l' => c.localizable().string(size),
+            b'v' => c.binary(),
             _ => c.string(size),
         };
         columns.push(c);
@@ -219,6 +220,7 @@ pub(super) fn populate(
         ],
         row!["INSTALLLEVEL", "1"],
         row!["ARPNOMODIFY", "1"],
+        row!["ARPPRODUCTICON", PRODUCT_ICON],
         row!["RsiMaintenance", "1"],
         row![
             "SecureCustomProperties",
@@ -232,6 +234,12 @@ pub(super) fn populate(
         props.push(row!["ARPSYSTEMCOMPONENT", "1"]);
     }
     table("Property", "*Property:s72 Value:l0", props)?;
+    // Installed Apps uses this ICO. Each shortcut keeps its own target icon.
+    table(
+        "Icon",
+        "*Name:s72 Data:v0",
+        vec![row![PRODUCT_ICON, V::Binary]],
+    )?;
     table(
         "Upgrade",
         "*UpgradeCode:s38 *VersionMin:S20 *VersionMax:S20 *Language:S255 *Attributes:i4 Remove:S255 ActionProperty:s72",

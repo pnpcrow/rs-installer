@@ -8,8 +8,10 @@ const script = fs.readFileSync('templates/hooks.js','utf8');
 const read = file => fs.readFileSync('ui/'+file,'utf8');
 const art = fs.readFileSync('ui/assets/ferris.webp').toString('base64');
 const themes = fs.readFileSync('templates/themes.json','utf8');
+const studioIcon='data:image/png;base64,'+fs.readFileSync('artwork/studio.png').toString('base64');
 const html = read('index.html').replace('<!--STYLE-->',()=>read('studio.css'))
-  .replace('/*SCRIPT*/',()=>read('studio.js').replace('/*FERRIS_WEBP*/',art).replace('/*THEME_PRESETS*/[]',themes));
+  .replace('/*SCRIPT*/',()=>read('studio.js').replace('/*FERRIS_WEBP*/',art).replace('/*THEME_PRESETS*/[]',themes)
+    .replace('/*STUDIO_MARK*/',fs.readFileSync('artwork/studio.svg','utf8')));
 
 // Set RSI_TEST_CLI to a built rsi.exe for a native serialization check. No
 // packages are built or installed, and the fixture contains no signing keys.
@@ -51,7 +53,7 @@ async function run(browser) {
   });
   await page.setContent(html);
   const receive = data=>page.evaluate(data=>window.receive(data),data);
-  const init = (mode,extra={})=>receive({type:'init',mode,project,script,
+  const init = (mode,extra={})=>receive({type:'init',mode,project,script,icon_preview:studioIcon,
     root:'C:\\Projects\\My App',directory:'C:\\Programs\\My App',...extra});
   const last=()=>page.evaluate(()=>messages.at(-1));
   const btn=action=>page.locator(`[data-action="${action}"]`);
@@ -84,6 +86,55 @@ async function run(browser) {
     return [img.width,img.height,ctx.getImageData(0,0,1,1).data[3]<40,ctx.getImageData(12,12,1,1).data[3]>200];
   }),[1024,1536,true,true]);
   await screenshot('studio');
+  const sidebar=()=>page.locator('.wizard>aside').evaluate(a=>a.getBoundingClientRect().width);
+  const side=await sidebar();
+  for(let index=1; index<project.steps.length; index++){
+    await click('choose:'+index);
+    assert.equal(await sidebar(),side,'sidebar width changed at '+project.steps[index].kind);
+  }
+  await click('choose:0');
+  await click('layout:poster');
+  await bind('theme.chromeless').check();
+  assert.equal(await page.locator('.preview-frame .window-caption').count(),0);
+  assert.equal(await page.locator('.wizard.poster .backdrop.builtin').count(),1);
+  assert.equal(await bind('theme.welcome_art').count(),0);
+  await page.locator('.step-settings > summary').click();
+  await screenshot('studio-poster');
+  await bind('theme.content_position').selectOption('left');
+  assert.equal(await page.locator('.wizard.content-left').count(),1);
+  await bind('theme.image_fit').selectOption('cover');
+  await bind('theme.image_position').selectOption('center');
+  assert.equal(await page.locator('.backdrop.cover.pos-center').count(),1);
+  await click('pick-asset:background');
+  assert.deepEqual(await last(),{action:'pick-asset',kind:'background'});
+  const picked=kind=>receive({type:'result',action:'pick-asset',ok:true,data:{kind,path:'assets/'+kind+'.png',preview:studioIcon}});
+  await picked('background');
+  assert.equal(await page.locator('.backdrop.custom').count(),1);
+  assert(await page.locator('.backdrop').evaluate(e=>getComputedStyle(e).backgroundImage.startsWith('url("data:image/png;base64,')));
+  await click('clear-asset:background');
+  assert.equal(await page.locator('.backdrop').count(),0);
+  await click('undo');
+  assert.equal(await page.locator('.backdrop.custom').count(),1);
+  await click('tab:project');
+  await click('section:app-settings');
+  await click('pick-asset:icon');
+  assert.deepEqual(await last(),{action:'pick-asset',kind:'icon'});
+  await picked('icon');
+  assert.equal(await page.locator('[data-asset=icon] img').count(),1);
+  await screenshot('project-icon');
+  await click('save');
+  const authored=(await last()).project;
+  assert.equal(authored.theme.background_image,'assets/background.png');
+  assert.equal(authored.theme.chromeless,true);
+  assert.equal(authored.icon,'assets/icon.png');
+  assert(!JSON.stringify(authored).includes('base64'));
+  await receive({type:'result',action:'save',ok:true});
+  await click('clear-asset:icon');
+  const refresh=await last();
+  assert.equal(refresh.action,'refresh-assets');
+  await receive({type:'result',action:'refresh-assets',revision:refresh.revision,ok:true,data:{icon_preview:studioIcon,background_preview:studioIcon}});
+  assert(await btn('clear-asset:icon').isDisabled());
+  await init('studio');
   await page.setViewportSize({width:1024,height:650});
   await screenshot('small');
   await page.setViewportSize({width:1376,height:860});
@@ -179,6 +230,37 @@ async function run(browser) {
   await page.waitForSelector('.success');
   await click('next');
   assert.equal((await last()).action,'validate');
+  await page.setViewportSize({width:820,height:540});
+  const poster=structuredClone(project);
+  Object.assign(poster.theme,{layout:'poster',backdrop:'ferris',chromeless:true});
+  const studioSetup=JSON.parse(fs.readFileSync('examples/studio/installer.json','utf8'));
+  await init('wizard',{project:studioSetup,detection:fresh});
+  assert.equal(await page.locator('.wizard.poster.chromeless .backdrop.builtin').count(),1);
+  await screenshot('studio-setup');
+  await init('wizard',{project:poster,detection:fresh});
+  await screenshot('poster');
+  await click('window-minimize');
+  assert.equal((await last()).action,'window-minimize');
+  await click('window-maximize');
+  assert.equal((await last()).action,'window-maximize');
+  await page.locator('.drag-region').click();
+  assert.equal((await last()).action,'window-drag');
+  await click('window-close');
+  assert.equal((await last()).action,'quit');
+  await page.setViewportSize({width:680,height:470});
+  for(const dir of ['left','right']){
+    poster.theme.content_position=dir;
+    await init('wizard',{project:poster,detection:fresh});
+    for(let i=0;i<4;i++){
+      const rect=await page.locator('.wizard-main').boundingBox();
+      const bg=await page.locator('.backdrop').boundingBox();
+      assert(dir==='left'?rect.x+rect.width<=bg.x+.1:bg.x+bg.width<=rect.x+.1);
+      assert(await btn('next').evaluate(b=>b.getBoundingClientRect().right<=window.innerWidth && b.getBoundingClientRect().bottom<=window.innerHeight));
+      if(i===3) break;
+      await click('next');
+    }
+    await screenshot('poster-review-'+dir);
+  }
   await page.setViewportSize({width:820,height:540});
   for(const layout of ['top','minimal','sidebar']){
     const sample=structuredClone(project);

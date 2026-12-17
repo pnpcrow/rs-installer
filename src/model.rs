@@ -84,6 +84,9 @@ pub struct Project {
     #[schemars(schema_with = "language_schema")]
     pub wizard_language: String,
     pub app: App,
+    /// Optional project-relative ICO or PNG. An empty value uses the app EXE.
+    #[serde(default)]
+    pub icon: String,
     pub theme: Theme,
     /// Finish with install, finish. Only custom steps may repeat.
     #[schemars(length(min = 3))]
@@ -172,6 +175,19 @@ pub enum WelcomeArt {
     None,
 }
 
+fn no_backdrop() -> String {
+    "none".into()
+}
+fn contain() -> String {
+    "contain".into()
+}
+fn auto_position() -> String {
+    "auto".into()
+}
+fn right_position() -> String {
+    "right".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Theme {
@@ -182,7 +198,23 @@ pub struct Theme {
     /// Built-in welcome illustration. No external assets or URLs are loaded.
     #[serde(default)]
     pub welcome_art: WelcomeArt,
-    #[schemars(regex(pattern = r"^(sidebar|top|minimal)$"))]
+    #[serde(default)]
+    pub chromeless: bool,
+    #[serde(default = "no_backdrop")]
+    #[schemars(regex(pattern = r"^(none|ferris|image)$"))]
+    pub backdrop: String,
+    #[serde(default)]
+    pub background_image: String,
+    #[serde(default = "contain")]
+    #[schemars(regex(pattern = r"^(contain|cover)$"))]
+    pub image_fit: String,
+    #[serde(default = "auto_position")]
+    #[schemars(regex(pattern = r"^(auto|left|center|right)$"))]
+    pub image_position: String,
+    #[serde(default = "right_position")]
+    #[schemars(regex(pattern = r"^(left|right)$"))]
+    pub content_position: String,
+    #[schemars(regex(pattern = r"^(sidebar|top|minimal|poster)$"))]
     pub layout: String,
     #[schemars(range(max = 40))]
     pub radius: u8,
@@ -407,9 +439,51 @@ impl Project {
             );
         }
         ensure!(
-            matches!(t.layout.as_str(), "sidebar" | "top" | "minimal") && t.radius <= 40,
+            matches!(t.layout.as_str(), "sidebar" | "top" | "minimal" | "poster") && t.radius <= 40,
             "invalid theme layout or radius"
         );
+        ensure!(
+            matches!(t.backdrop.as_str(), "none" | "ferris" | "image")
+                && matches!(t.image_fit.as_str(), "contain" | "cover")
+                && matches!(
+                    t.image_position.as_str(),
+                    "auto" | "left" | "center" | "right"
+                )
+                && matches!(t.content_position.as_str(), "left" | "right"),
+            "invalid background or panel positioning"
+        );
+        ensure!(
+            t.backdrop != "image" || !t.background_image.is_empty(),
+            "Select a background image"
+        );
+        if !t.background_image.is_empty() {
+            let path = relative(&t.background_image, false)?;
+            ensure!(
+                matches!(
+                    path.extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "png" | "jpg" | "jpeg" | "webp"
+                ),
+                "Expected PNG, JPEG or WebP background"
+            );
+        }
+        if !self.icon.is_empty() {
+            let path = relative(&self.icon, false)?;
+            ensure!(
+                matches!(
+                    path.extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "ico" | "png"
+                ),
+                "Expected ICO or PNG installer icon"
+            );
+        }
         let mut seen = HashSet::new();
         ensure!(
             self.steps.len() >= 3

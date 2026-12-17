@@ -1,4 +1,5 @@
 use crate::{
+    assets, icons,
     model::{Module, Source, reject_link, relative, under},
     project::{SourceProject, walk},
     sign,
@@ -72,6 +73,24 @@ pub fn is_setup(path: &Path) -> Result<bool> {
 }
 
 impl Bundle {
+    /// Read artwork only when rendering a verified wizard. These entries
+    /// are separate from the files/ tree and never become installed files.
+    #[cfg(windows)]
+    pub fn artwork(&mut self, name: &str) -> Result<Option<String>> {
+        let input = match self.zip.by_name(name) {
+            Ok(input) => input,
+            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut bytes = Vec::new();
+        input.take(assets::MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= assets::MAX_BYTES && bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "Invalid installer artwork"
+        );
+        Ok(Some(assets::data_url(&bytes)))
+    }
+
     pub fn open(exe: &Path) -> Result<Self> {
         let exe = std::path::absolute(exe)?;
         let mut options = File::options();
@@ -152,7 +171,12 @@ pub fn new_file(stage: &Path, rel: &Path) -> Result<File> {
     File::create_new(&path).with_context(|| format!("파일 충돌 또는 쓰기 실패: {}", rel.display()))
 }
 
-fn write_payload(file: &mut File, root: &Path, src: &SourceProject) -> Result<()> {
+fn write_payload(
+    file: &mut File,
+    root: &Path,
+    src: &SourceProject,
+    icon: &icons::ResolvedIcon,
+) -> Result<()> {
     // Make double-clicking a generated installer open the wizard without a console.
     let offset = pe_subsystem(file)?;
     file.seek(SeekFrom::Start(offset))?;
@@ -162,6 +186,13 @@ fn write_payload(file: &mut File, root: &Path, src: &SourceProject) -> Result<()
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("project.json", options)?;
     serde_json::to_writer(&mut zip, src)?;
+    let artwork = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file(assets::ICON, artwork)?;
+    zip.write_all(&icons::preview(&icon.bytes)?)?;
+    if let Some(background) = assets::background(root, &src.project)? {
+        zip.start_file(assets::BACKGROUND, artwork)?;
+        zip.write_all(&background)?;
+    }
     for m in &src.project.modules {
         if let Source::Local { path } = &m.source {
             let base = under(root, path)?;
@@ -208,6 +239,7 @@ pub fn build(
     fs::create_dir_all(&dist)?;
     reject_link(&dist)?;
     let app = &src.project.app;
+    let icon = icons::resolve(root, &src.project)?;
     let out = dist.join(format!("{}-{}-setup.exe", app.id, app.version));
     let mut tmp = tempfile::Builder::new()
         .prefix("rsi-")
@@ -219,14 +251,21 @@ pub fn build(
         "use an unsigned rsi launcher to build"
     );
     io::copy(&mut File::open(stub)?, tmp.as_file_mut())?;
-    write_payload(tmp.as_file_mut(), root, src)?;
     let tmp = tmp.into_temp_path();
+    // Resource updates must precede both the ZIP overlay and Authenticode.
+    if icon.bytes != icons::DEFAULT {
+        icons::apply(&tmp, &icon)?;
+    }
+    {
+        let mut file = File::options().read(true).write(true).open(&tmp)?;
+        write_payload(&mut file, root, src, &icon)?;
+    }
     sign::sign(root, &tmp)?;
     let signature = Bundle::open(&tmp)?.signature;
     policy(&signature)?;
     let hash = digest(&tmp)?;
     tmp.persist(&out)?;
     Ok(
-        json!({"output":std::path::absolute(&out)?,"sha256":hash,"bytes":out.metadata()?.len(),"signature":signature}),
+        json!({"output":std::path::absolute(&out)?,"sha256":hash,"bytes":out.metadata()?.len(),"signature":signature,"icon":icon.source}),
     )
 }

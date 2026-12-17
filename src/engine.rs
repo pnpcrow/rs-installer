@@ -156,16 +156,21 @@ fn save_receipt(path: &Path, r: &Receipt, legacy: bool) -> Result<()> {
     // Launch policy always comes from the incoming signed package. Omit it
     // from receipts so cached pre-0.4 uninstallers can still parse them.
     let mut out = serde_json::to_value(r)?;
-    out["project"]
-        .as_object_mut()
-        .context("invalid receipt")?
-        .remove("autoupdate");
+    let fields = out["project"].as_object_mut().context("invalid receipt")?;
+    fields.remove("autoupdate");
+    fields.remove("icon");
     // The wizard reads its artwork from the package, never the receipt.
     // Pre-0.5 cached uninstallers reject unknown theme fields.
-    out["project"]["theme"]
-        .as_object_mut()
-        .context("invalid theme")?
-        .remove("welcome_art");
+    let theme = fields["theme"].as_object_mut().context("invalid theme")?;
+    theme.retain(|k, _| {
+        matches!(
+            k.as_str(),
+            "accent" | "background" | "foreground" | "sidebar" | "radius" | "layout" | "font"
+        )
+    });
+    if theme["layout"] == "poster" {
+        theme.insert("layout".into(), json!("sidebar"));
+    }
     if !legacy {
         return save_json(path, &out);
     }

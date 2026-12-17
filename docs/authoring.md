@@ -14,7 +14,12 @@
 | `autoupdate` | [EXE 자동 업데이트](autoupdate.md) 후 다시 실행할 `executable`, `args`와 선택 공지 `notice`, 종료 정책 `timeout_secs`, `force_close` |
 | `app` | 고유한 `id`, 표시용 `name`, SemVer `version`, `publisher`, `description`, 기본 설치 하위 폴더 `install_dir` |
 | `wizard_language` | 기본 마법사 UI에 사용할 `ko` 또는 `en` |
-| `theme` | `accent`, `background`, `foreground`, `sidebar`는 #RRGGBB, `layout`은 `sidebar`·`top`·`minimal`, `radius`는 0–40, `font`는 설치 PC의 글꼴 |
+| `icon` | 설치 프로젝트 안의 ICO 또는 PNG 경로. 생략하거나 빈 문자열이면 [앱 EXE에서 자동 선택](themes.md) |
+| `theme` | `accent`, `background`, `foreground`, `sidebar`는 #RRGGBB, `layout`은 `sidebar`·`top`·`minimal`·`poster`, `radius`는 0–40, `font`는 설치 PC의 글꼴 |
+| `theme.chromeless` | EXE의 기본 창 테두리와 제목 표시줄을 숨기려면 `true`. 기본값은 `false` |
+| `theme.backdrop` | 전체 단계에 적용할 배경. 기본값 `none`, 내장 그림 `ferris`, 사용자 파일 `image`. 파일은 `theme.background_image`에 프로젝트 상대 경로로 지정 |
+| `theme.image_fit`, `theme.image_position` | 크기는 `contain`(맞추기) 또는 `cover`(채우기). 위치는 `auto`, `left`, `center`, `right` |
+| `theme.content_position` | 포스터 본문과 버튼을 `left` 또는 `right`(기본값)에 배치 |
 | `theme.welcome_art` | [시작 일러스트](themes.md)를 `ferris`, `package`, `none` 중에서 선택. 새 프로젝트의 기본값은 `ferris`, 필드가 없는 기존 프로젝트는 `package` |
 | `steps` | 각 단계는 `kind`, `title`, `body`, `next`로 구성. `next`가 비어 있으면 자동 버튼 문구 사용 |
 | `modules` | 공통 필드는 `id`, `name`, `description`, `required`, `selected`, `depends`, `kind`, `target` |

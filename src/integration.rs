@@ -327,6 +327,7 @@ mod platform {
             let command = format!(r#""{launcher}" uninstall --dir "{dir}""#);
             for (name, value) in [
                 ("DisplayName", app.name.clone()),
+                ("DisplayIcon", format!(r#""{launcher}",0"#)),
                 ("DisplayVersion", app.version.clone()),
                 ("Publisher", app.publisher.clone()),
                 ("InstallLocation", dir.into()),

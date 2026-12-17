@@ -35,8 +35,9 @@ pub use desktop::*;
 mod desktop {
     use super::*;
     use crate::{
+        assets,
         engine::{self, Operation},
-        model, package,
+        icons, model, package,
         project::{self, SourceProject},
     };
     use anyhow::{Context, bail, ensure};
@@ -54,10 +55,11 @@ mod desktop {
         thread,
     };
     use tao::{
-        dpi::LogicalSize,
+        dpi::{LogicalSize, PhysicalSize},
         event::{Event, WindowEvent},
         event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-        window::WindowBuilder,
+        platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+        window::{Icon, WindowBuilder},
     };
     use wry::{NewWindowResponse, WebContext, WebViewBuilder};
 
@@ -210,9 +212,32 @@ mod desktop {
             .context("스튜디오 테마를 저장할 수 없습니다.")
     }
 
-    fn init(root: &Path, w: Option<&Wizard>) -> Result<Value> {
+    fn studio_previews(root: &Path, project: &model::Project) -> Value {
+        // Let Studio open projects with moved assets so they can be repaired.
+        // Validation and builds still require all referenced files.
+        let icon = icons::resolve(root, project)
+            .and_then(|i| icons::preview(&i.bytes))
+            .ok();
+        let image = if project.theme.background_image.is_empty() {
+            None
+        } else {
+            let mut p = project.clone();
+            p.theme.backdrop = "image".into();
+            assets::background(root, &p).ok().flatten()
+        };
+        json!({"icon_preview":icon.as_deref().map(assets::data_url),
+               "background_preview":image.as_deref().map(assets::data_url)})
+    }
+
+    fn init(root: &Path, w: Option<&mut Wizard>) -> Result<Value> {
         if let Some(w) = w {
             let mut p = w.bundle.source.project.clone();
+            let background = w.bundle.artwork(assets::BACKGROUND)?;
+            let icon = w.bundle.artwork(assets::ICON)?;
+            ensure!(
+                p.theme.backdrop != "image" || background.is_some(),
+                "Missing installer background"
+            );
             if let Some(lang) = &w.options.language {
                 p.wizard_language.clone_from(lang);
             }
@@ -227,13 +252,16 @@ mod desktop {
             let detection = engine::detect_exe(&p, &dir, signature["certificate_sha256"].as_str())?;
             return Ok(
                 json!({"type":"init","mode":"wizard","directory":dir,"project":p,
+                "background_preview":background,"icon_preview":icon,
                 "detection":detection,"requested_mode":w.options.mode,"requested_modules":w.options.modules,
                 "trusted":signature["trusted"],"certificate":signature["certificate_sha256"]}),
             );
         }
         let src = SourceProject::load(root)?;
+        let previews = studio_previews(root, &src.project);
         Ok(
             json!({"type":"init","mode":"studio","root":root,"directory":src.project.directory().unwrap_or_default(),
+            "icon_preview":previews["icon_preview"], "background_preview":previews["background_preview"],
             "studio_theme":studio_theme(&model::data_home()?),"project":src.project,"script":src.script}),
         )
     }
@@ -266,6 +294,13 @@ mod desktop {
         let picker = FileDialog::new().set_directory(&*root);
         let path = match action {
             "open" if studio => picker.add_filter("installer.json", &["json"]).pick_file(),
+            "pick-asset" if studio => match msg["kind"].as_str() {
+                Some("icon") => picker.add_filter("앱 아이콘", &["ico", "png"]).pick_file(),
+                Some("background") => picker
+                    .add_filter("배경 이미지", &["png", "jpg", "jpeg", "webp"])
+                    .pick_file(),
+                _ => bail!("Unknown asset type"),
+            },
             "pick" if studio && msg["folder"] != true => picker.pick_file(),
             "new" | "pick" if studio => picker.pick_folder(),
             "browse" => FileDialog::new().pick_folder(),
@@ -290,6 +325,14 @@ mod desktop {
                 let data = init(&folder, None)?;
                 *root = folder;
                 Ok(data)
+            }
+            "pick-asset" => {
+                let kind = msg["kind"].as_str().context("Missing asset type")?;
+                let (path, preview) = assets::import(root, &path, kind)?;
+                Ok(response(
+                    action,
+                    Ok(json!({"kind":kind,"path":path,"preview":preview})),
+                ))
             }
             "pick" => {
                 let rel = path
@@ -390,6 +433,7 @@ mod desktop {
 
     fn webview_html() -> Result<String> {
         let script = include_str!("../ui/studio.js")
+            .replacen("/*STUDIO_MARK*/", include_str!("../artwork/studio.svg"), 1)
             .replacen(PRESETS_SLOT, project::THEMES, 1)
             .replacen(IMAGE_SLOT, &STANDARD.encode(FERRIS_WEBP), 1);
         let html = include_str!("../ui/index.html")
@@ -405,9 +449,12 @@ mod desktop {
         Ok(html)
     }
 
-    fn launch(mut root: PathBuf, wizard: Option<Wizard>) -> Result<Value> {
-        let initial = init(&root, wizard.as_ref())?;
+    fn launch(mut root: PathBuf, mut wizard: Option<Wizard>) -> Result<Value> {
+        let initial = init(&root, wizard.as_mut())?;
         let studio = wizard.is_none();
+        let chromeless = wizard
+            .as_ref()
+            .is_some_and(|w| w.bundle.source.project.theme.chromeless);
         let html = webview_html()?;
         let home = model::data_home()?;
         let events = EventLoopBuilder::<Message>::with_user_event().build();
@@ -423,6 +470,9 @@ mod desktop {
         };
         let window = WindowBuilder::new()
             .with_title(title)
+            .with_decorations(!chromeless)
+            .with_window_icon(Icon::from_resource(1, Some(PhysicalSize::new(32, 32))).ok())
+            .with_taskbar_icon(Icon::from_resource(1, Some(PhysicalSize::new(64, 64))).ok())
             .with_inner_size(if studio {
                 LogicalSize::new(1376., 860.)
             } else {
@@ -488,6 +538,13 @@ mod desktop {
                         }
                         "quit" if !busy => *flow = ControlFlow::Exit,
                         "cancel" => cancel.store(true, Ordering::Relaxed),
+                        "window-drag" if chromeless => {
+                            let _ = window.drag_window();
+                        }
+                        "window-minimize" if chromeless => window.set_minimized(true),
+                        "window-maximize" if chromeless => {
+                            window.set_maximized(!window.is_maximized())
+                        }
                         "studio-theme" if studio => {
                             if let Err(e) = save_studio_theme(&home, &msg["theme"]) {
                                 reply(&response(&action, Err(e)));
@@ -497,7 +554,16 @@ mod desktop {
                         "detect" if !studio => {
                             reply(&response(&action, detect(wizard.as_ref().unwrap(), &msg)));
                         }
-                        "open" | "new" | "pick" | "browse" => {
+                        "refresh-assets" if studio => {
+                            let res =
+                                serde_json::from_value::<model::Project>(msg["project"].clone())
+                                    .map(|p| studio_previews(&root, &p))
+                                    .map_err(Into::into);
+                            let mut value = response(&action, res);
+                            value["revision"] = msg["revision"].clone();
+                            reply(&value);
+                        }
+                        "open" | "new" | "pick" | "pick-asset" | "browse" => {
                             match dialog(&action, &msg, &mut root, studio) {
                                 Ok(data) => reply(&data),
                                 Err(e) => reply(&response(&action, Err(e))),

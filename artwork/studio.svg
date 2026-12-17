@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="shell" x1="0" y1="0" x2=".2" y2="1">
+      <stop stop-color="#ff8a31"/><stop offset=".6" stop-color="#ff5610"/><stop offset="1" stop-color="#ee3803"/>
+    </linearGradient>
+    <linearGradient id="lid" x1="0" y1="0" x2=".35" y2="1">
+      <stop stop-color="#ffcb78"/><stop offset="1" stop-color="#ff863d"/>
+    </linearGradient>
+    <g id="claw" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M72 148 Q31 149 31 100" stroke="#ae300b" stroke-width="24" fill="none"/>
+      <path d="M72 144 Q31 145 31 98" stroke="#ff6920" stroke-width="15" fill="none"/>
+      <path d="M28 29 C-1 42 -4 88 23 102 C55 119 77 79 55 49 L39 71 Z" fill="url(#shell)" stroke="#af310d" stroke-width="5"/>
+      <path d="M19 49 Q12 60 14 74" fill="none" stroke="#ffbf72" stroke-width="6"/>
+    </g>
+    <g id="eye">
+      <ellipse rx="13" ry="17" fill="#311f24"/>
+      <circle r="4.5" cx="-4" cy="-6" fill="white"/>
+    </g>
+  </defs>
+  <use href="#claw"/><use href="#claw" transform="translate(256) scale(-1 1)"/>
+  <path d="M64 169 Q27 169 17 189 M70 186 Q33 196 34 215 M93 206 Q65 217 64 232
+           M192 169 Q229 169 239 189 M186 186 Q223 196 222 215 M163 206 Q191 217 192 232"
+        fill="none" stroke="#e5440b" stroke-width="17" stroke-linecap="round"/>
+  <path d="M49 97 Q49 85 62 79 L115 53 Q128 47 141 53 L194 79 Q207 85 207 97 L207 174 Q207 194 191 201 L144 222 Q128 230 112 222 L65 201 Q49 194 49 174 Z"
+        fill="url(#shell)" stroke="#ad2d05" stroke-width="6"/>
+  <path d="M55 88 L65 81 116 56 Q128 50 140 56 L191 81 201 88 145 112 Q128 120 111 112 Z" fill="url(#lid)"/>
+  <path d="M129 118 L202 88 Q204 91 204 98 V174 Q204 191 190 198 L145 218 Q137 222 129 223Z" fill="#cb3309" opacity=".48"/>
+  <path d="M90 69 L110 59 185 94 185 120 165 129 165 103Z" fill="#fff3d6"/>
+  <path d="M53 90 L110 114 Q128 121 145 114 L201 90" stroke="#ffdf97" stroke-width="4" fill="none"/>
+  <use href="#eye" x="91" y="146"/><use href="#eye" x="165" y="146"/>
+  <path d="M109 172 Q128 191 147 172" fill="none" stroke="#311f24" stroke-linecap="round" stroke-width="10"/>
+</svg>

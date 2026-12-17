@@ -162,6 +162,7 @@ impl SourceProject {
             crate::hooks::validate(&self.script)?;
         }
         if let Some(root) = root {
+            crate::assets::validate(root, &self.project)?;
             for m in &self.project.modules {
                 if let Source::Local { path } = &m.source {
                     let src = under(root, path)?;

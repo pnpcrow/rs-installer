@@ -2,41 +2,41 @@
   {
     "id": "ferris",
     "name": "페리스",
-    "theme": {"accent":"#F74C00","sidebar":"#A52B00","background":"#FFFBF7","foreground":"#342322","welcome_art":"ferris","layout":"sidebar","radius":10,"font":"Malgun Gothic"}
+    "theme": {"accent":"#F74C00","sidebar":"#A52B00","background":"#FFFBF7","foreground":"#342322","welcome_art":"ferris","layout":"sidebar","chromeless":false,"backdrop":"none","background_image":"","image_fit":"contain","image_position":"auto","content_position":"right","radius":10,"font":"Malgun Gothic"}
   },
   {
     "id": "cobalt",
     "name": "코발트",
-    "theme": {"accent":"#355DF3","sidebar":"#162963","background":"#FFFFFF","foreground":"#132039","welcome_art":"package","layout":"sidebar","radius":10,"font":"Malgun Gothic"}
+    "theme": {"accent":"#355DF3","sidebar":"#162963","background":"#FFFFFF","foreground":"#132039","welcome_art":"package","layout":"sidebar","chromeless":false,"backdrop":"none","background_image":"","image_fit":"contain","image_position":"auto","content_position":"right","radius":10,"font":"Malgun Gothic"}
   },
   {
     "id": "mint",
     "name": "스튜디오 민트",
-    "theme": {"accent":"#087E69","sidebar":"#093C36","background":"#FFFFFF","foreground":"#142D28","welcome_art":"package","layout":"sidebar","radius":8,"font":"Malgun Gothic"}
+    "theme": {"accent":"#087E69","sidebar":"#093C36","background":"#FFFFFF","foreground":"#142D28","welcome_art":"package","layout":"sidebar","chromeless":false,"backdrop":"none","background_image":"","image_fit":"contain","image_position":"auto","content_position":"right","radius":8,"font":"Malgun Gothic"}
   },
   {
     "id": "forest",
     "name": "포레스트",
-    "theme": {"accent":"#087F65","sidebar":"#12443D","background":"#FCFFFD","foreground":"#0F352C","welcome_art":"package","layout":"sidebar","radius":10,"font":"Malgun Gothic"}
+    "theme": {"accent":"#087F65","sidebar":"#12443D","background":"#FCFFFD","foreground":"#0F352C","welcome_art":"package","layout":"sidebar","chromeless":false,"backdrop":"none","background_image":"","image_fit":"contain","image_position":"auto","content_position":"right","radius":10,"font":"Malgun Gothic"}
   },
   {
     "id": "iris",
     "name": "아이리스",
-    "theme": {"accent":"#7847CC","sidebar":"#342663","background":"#FEFCFF","foreground":"#241542","welcome_art":"package","layout":"sidebar","radius":10,"font":"Malgun Gothic"}
+    "theme": {"accent":"#7847CC","sidebar":"#342663","background":"#FEFCFF","foreground":"#241542","welcome_art":"package","layout":"sidebar","chromeless":false,"backdrop":"none","background_image":"","image_fit":"contain","image_position":"auto","content_position":"right","radius":10,"font":"Malgun Gothic"}
   },
   {
     "id": "sunset",
     "name": "선셋",
-    "theme": {"accent":"#D24E2E","sidebar":"#562330","background":"#FFFBF8","foreground":"#461D14","welcome_art":"package","layout":"sidebar","radius":10,"font":"Malgun Gothic"}
+    "theme": {"accent":"#D24E2E","sidebar":"#562330","background":"#FFFBF8","foreground":"#461D14","welcome_art":"package","layout":"sidebar","chromeless":false,"backdrop":"none","background_image":"","image_fit":"contain","image_position":"auto","content_position":"right","radius":10,"font":"Malgun Gothic"}
   },
   {
     "id": "midnight",
     "name": "미드나잇",
-    "theme": {"accent":"#7DD3FC","sidebar":"#0D1930","background":"#172037","foreground":"#ECF3FF","welcome_art":"package","layout":"sidebar","radius":10,"font":"Malgun Gothic"}
+    "theme": {"accent":"#7DD3FC","sidebar":"#0D1930","background":"#172037","foreground":"#ECF3FF","welcome_art":"package","layout":"sidebar","chromeless":false,"backdrop":"none","background_image":"","image_fit":"contain","image_position":"auto","content_position":"right","radius":10,"font":"Malgun Gothic"}
   },
   {
     "id": "mono",
     "name": "모노",
-    "theme": {"accent":"#242733","sidebar":"#D7DAE4","background":"#F9FAFC","foreground":"#141823","welcome_art":"package","layout":"sidebar","radius":10,"font":"Malgun Gothic"}
+    "theme": {"accent":"#242733","sidebar":"#D7DAE4","background":"#F9FAFC","foreground":"#141823","welcome_art":"package","layout":"sidebar","chromeless":false,"backdrop":"none","background_image":"","image_fit":"contain","image_position":"auto","content_position":"right","radius":10,"font":"Malgun Gothic"}
   }
 ]

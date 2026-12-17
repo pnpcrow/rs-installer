@@ -16,6 +16,7 @@
     "description": "설치할 구성 요소와 저장 위치를 선택하세요.",
     "install_dir": "My App"
   },
+  "icon": "",
   "theme": {
     "accent": "#F74C00",
     "background": "#FFFBF7",
@@ -23,6 +24,12 @@
     "sidebar": "#A52B00",
     "welcome_art": "ferris",
     "layout": "sidebar",
+    "chromeless": false,
+    "backdrop": "none",
+    "background_image": "",
+    "image_fit": "contain",
+    "image_position": "auto",
+    "content_position": "right",
     "radius": 10,
     "font": "Malgun Gothic"
   },

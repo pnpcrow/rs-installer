@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 const PROJECT_STREAM: &str = "RSI.Project";
 const CAB: &str = "payload.cab";
+const PRODUCT_ICON: &str = "RsiApp.ico";
 
 struct Entry {
     src: PathBuf,
@@ -259,7 +260,7 @@ pub fn check_inputs(root: &Path, p: &Project) -> Result<()> {
     Ok(())
 }
 
-fn create(path: &Path, p: &Project, files: &BTreeMap<String, Entry>) -> Result<()> {
+fn create(path: &Path, p: &Project, files: &BTreeMap<String, Entry>, icon: &[u8]) -> Result<()> {
     let file = File::options()
         .read(true)
         .write(true)
@@ -297,6 +298,10 @@ fn create(path: &Path, p: &Project, files: &BTreeMap<String, Entry>) -> Result<(
     summary.set_creating_application(concat!("RS Installer ", env!("CARGO_PKG_VERSION")));
     summary.set_creation_time_to_now();
     tables::populate(&mut pkg, p, files, codepage)?;
+    // MSI binary fields refer to a separate stream named Table.PrimaryKey.
+    // Include it in the database before the final Authenticode signature.
+    pkg.write_stream(&format!("Icon.{PRODUCT_ICON}"))?
+        .write_all(icon)?;
     let mut builder = cab::CabinetBuilder::new();
     let folder = builder.add_folder(cab::CompressionType::MsZip);
     for file in files.values() {
@@ -326,6 +331,7 @@ fn create(path: &Path, p: &Project, files: &BTreeMap<String, Entry>) -> Result<(
 
 pub fn build(root: &Path, p: &Project, policy: impl FnOnce(&Value) -> Result<()>) -> Result<Value> {
     let files = inputs(root, p)?;
+    let icon = crate::icons::resolve(root, p)?;
     let dist = root.join("dist");
     fs::create_dir_all(&dist)?;
     reject_link(&dist)?;
@@ -339,7 +345,7 @@ pub fn build(root: &Path, p: &Project, policy: impl FnOnce(&Value) -> Result<()>
         .suffix(".msi")
         .tempfile_in(&dist)?
         .into_temp_path();
-    create(&tmp, p, &files)?;
+    create(&tmp, p, &files, &icon.bytes)?;
     sign::sign(root, &tmp)?;
     let bundle = read(&tmp)?;
     policy(&bundle.signature)?;
@@ -349,7 +355,7 @@ pub fn build(root: &Path, p: &Project, policy: impl FnOnce(&Value) -> Result<()>
     tmp.persist(&out)?;
     Ok(
         json!({"output":std::path::absolute(&out)?,"sha256":sha256,"signature":signature,
-        "bytes":out.metadata()?.len(),"package_format":"msi","scope":p.scope,
+        "bytes":out.metadata()?.len(),"package_format":"msi","scope":p.scope,"icon":icon.source,
         "product_code":guid(product(p)),"upgrade_code":guid(family(p)),"files":files.len()}),
     )
 }

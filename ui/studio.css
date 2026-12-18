@@ -402,21 +402,31 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .wizard.minimal>aside {display:none}
 .wizard-main {flex:1;display:grid;grid-template-rows:auto minmax(0,1fr) auto;
   padding:0 42px;min-width:0;min-height:0}
-.wizard header,.wizard footer,.wizard header div,.location,.publisher,.meter-caption {
+.wizard header,.wizard footer,.location,.publisher,.meter-caption {
   display:flex;align-items:center;gap:12px
 }
-.wizard header {padding:34px 0 12px;gap:18px}
-.wizard header span {font:600 13px "Segoe UI",sans-serif;font-variant-numeric:tabular-nums;
-  letter-spacing:.8px;white-space:nowrap;color:var(--muted)}
-.wizard header div {flex:1;gap:5px;overflow:hidden}
-.wizard header i {height:4px;border-radius:2px;flex:1;background:var(--line)}
-.wizard header .passed {background:var(--accent)}
+.wizard header:has(.wizard-language) {padding:24px 0 0}
 .wizard section {overflow:auto;display:flex;flex-direction:column;padding:16px 0}
 .wizard section>div {margin:auto 0;display:flex;flex-direction:column;gap:18px}
 .wizard section>div:has(.permission) {gap:12px}
 .wizard h1 {font-size:26px;line-height:1.4;letter-spacing:-.9px}
 .wizard p {font-size:14px;line-height:1.8;color:var(--muted);white-space:pre-line;user-select:text}
-.wizard footer {padding:20px 0 24px;border-top:1px solid var(--line);gap:6px}
+.wizard footer {position:relative;padding:20px 0 24px;gap:6px}
+.wizard-divider {
+  position:absolute;inset:0 0 auto;height:4px;overflow:hidden;border-radius:2px;
+  background:var(--line)
+}
+.wizard-divider>div {position:absolute;inset:0}
+.wizard-divider i {display:block;height:100%;background:var(--accent)}
+.wizard-divider .step-progress i {background:color-mix(in srgb,var(--accent) 52%,var(--background))}
+@media (prefers-reduced-motion:no-preference) {
+  .wizard-divider .install-progress i {transition:width 160ms ease-out}
+}
+@media (forced-colors:active) {
+  .wizard-divider {forced-color-adjust:none;background:ButtonFace;outline:1px solid GrayText}
+  .wizard-divider .step-progress i {background:GrayText}
+  .wizard-divider .install-progress i {background:Highlight}
+}
 .wizard button {color:var(--muted);border-radius:var(--radius);font:600 13px var(--family),sans-serif;
   height:40px;padding:0 13px;max-width:60%;white-space:normal;overflow:hidden}
 .wizard button:hover:not(:disabled) {color:var(--foreground);background:var(--soft)}
@@ -490,9 +500,7 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .wizard-error {background:#fff0ed;color:#971d1d;font-size:13px;padding:12px 14px;
   border-radius:var(--radius);user-select:text;white-space:pre-wrap}
 .wizard [data-action=skip-shortcut] {align-self:flex-start;max-width:100%;color:var(--foreground);scroll-margin-bottom:10px}
-.meter-caption {justify-content:space-between;font-size:13px}
-.meter {overflow:hidden;height:8px;background:var(--line);border-radius:var(--radius);margin:8px 0 16px}
-.meter i {display:block;background:var(--accent);height:100%}
+.meter-caption {justify-content:space-between;font-size:13px;margin-bottom:10px;font-variant-numeric:tabular-nums}
 
 /* The same frame dimensions and image positioning apply to every step,
    including maintenance, progress, and completion. */
@@ -521,7 +529,8 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .wizard .window-actions [data-action=window-close]:hover:not(:disabled) {background:#c42b1c;color:white}
 .wizard .window-actions button:disabled {opacity:.78}
 .wizard .window-actions button:focus-visible {outline-color:currentColor;outline-offset:-3px}
-.wizard.chromeless:not(.poster,.top) header {padding-top:40px}
+.wizard.chromeless:not(.poster,.top) header {padding-top:34px}
+.wizard.chromeless:not(.poster,.top) header:has(.wizard-language) {padding-top:44px}
 .wizard.chromeless.top>aside {padding-right:146px}
 .wizard.chromeless.top:not(:has([data-action=window-maximize]))>aside {padding-right:104px}
 .wizard.chromeless.top .window-actions {background:color-mix(in srgb,var(--on-sidebar) 12%,transparent);color:var(--on-sidebar)}
@@ -574,10 +583,9 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 }
 .wizard.poster.chromeless .wizard-main {margin-top:max(38px,var(--gap))}
 .wizard.poster header {padding:18px 0 8px;gap:12px}
-.wizard.poster .poster-brand {display:flex;gap:8px;align-items:center;min-width:0;max-width:53%}
+.wizard.poster .poster-brand {display:flex;gap:8px;align-items:center;min-width:0}
 .wizard.poster .poster-brand span {font:600 14px var(--family),sans-serif;color:var(--foreground);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wizard.poster header div {min-width:35px;gap:3px}
 .wizard.poster section {padding:10px 0}
 .wizard.poster h1 {font-size:23px}
 .wizard.poster section>div {gap:13px}
@@ -600,7 +608,6 @@ dialog .permission {padding:0}
 dialog>details {margin-bottom:13px}
 @media(max-width:740px),(max-height:500px) {
   .wizard-main {padding:0 28px}
-  .wizard header {padding-top:22px}
   .wizard footer {padding:14px 0}
   .wizard section>div {gap:13px}
   .wizard section:has(.mode-options) {padding:8px 0}
@@ -610,28 +617,23 @@ dialog>details {margin-bottom:13px}
   .wizard>aside {padding:22px}
 }
 
-/* The first screen reserves only horizontal space for the native picker. */
+/* The title and optional picker share the top row. With neither present,
+   the row collapses, leaving the full height for the page content. */
 .wizard-main:has(.wizard-language) {grid-template-columns:minmax(0,1fr)}
-.wizard-language {position:relative;flex:0 0 106px}
+.wizard-language {position:relative;flex:0 0 116px;height:24px;margin-left:auto}
 .wizard-language select {
-  position:absolute;top:-15px;left:0;height:30px;appearance:none;padding:0 22px 0 29px;
+  position:absolute;top:-3px;left:0;height:30px;appearance:none;padding:0 22px 0 29px;
   border:1px solid var(--line);border-radius:min(8px,var(--radius));text-overflow:ellipsis;
   color:var(--foreground);background:var(--background);font:600 12px var(--family),"Segoe UI",sans-serif
 }
 .wizard-language select:hover {border-color:var(--accent)}
 .wizard-language select:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
-.wizard-language>.i {position:absolute;top:0;transform:translateY(-50%);pointer-events:none;color:var(--muted);z-index:1}
+.wizard-language>.i {position:absolute;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--muted);z-index:1}
 .wizard-language>.i:first-child {left:9px}
 .wizard-language>.i:last-child {right:7px}
-.wizard.poster header:has(.wizard-language) {gap:8px}
-.wizard.poster header:has(.wizard-language) .poster-brand span {font-size:13px}
-.wizard.poster header:has(.wizard-language)>span {font-size:12px;letter-spacing:0}
 @media(max-width:790px) {
-  .wizard.poster header:has(.wizard-language) {gap:6px}
-  .wizard.poster header:has(.wizard-language) div {display:none}
-  .wizard.poster header:has(.wizard-language) .poster-brand {margin-right:auto}
+  .wizard-language {flex-basis:106px}
   .wizard.poster header:has(.wizard-language) .poster-brand span {font-size:12px}
-  .wizard.poster header:has(.wizard-language)>span {font-size:11px;letter-spacing:0}
 }
 @media(max-height:480px) {
   .wizard.poster:has(.wizard-language) header {padding:13px 0 7px}

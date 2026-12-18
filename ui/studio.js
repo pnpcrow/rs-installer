@@ -369,12 +369,37 @@ function wizardContents(step) {
     default:return '';
   }
 }
+function installPercent() {
+  return host.mode==='studio' && !preview ? 42 : wiz.percent;
+}
 function renderProgress() {
   const sample = host.mode==='studio' && !preview;
-  const pct = sample ? 42 : wiz.percent;
+  const pct = installPercent();
   return `<div class="meter-caption"><span>${th(wiz.error?'failed':wiz.done?'complete':'installing')}</span><b>${pct}%</b></div>
-    <div class="meter" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
     <pre class="events" aria-live="polite">${h(sample?t('preparing'):wiz.events.slice(-20).join('\n'))}</pre>`;
+}
+// The footer divider has one track. Step position is the secondary fill;
+// real installer progress paints over it from the same origin.
+function progressDivider(index,kind) {
+  const step=index+1, total=wiz.steps.length;
+  const percent=kind==='finish'?100:kind==='install'?installPercent():0;
+  const bar=(className,label,current,max)=>`<div class="${className}" role="progressbar"
+    aria-label="${th(label)}" aria-valuemin="0" aria-valuemax="${max}" aria-valuenow="${current}">
+    <i style="width:${current*100/max}%"></i></div>`;
+  return `<div class="wizard-divider" title="${th('wizardSteps')} ${step} / ${total}">
+    ${bar('step-progress','wizardSteps',step,total)}
+    ${bar('install-progress','install',percent,100)}
+  </div>`;
+}
+function updateProgress() {
+  const progress=$('#progress');
+  if(!progress) return;
+  progress.innerHTML=renderProgress();
+  const events=progress.querySelector('.events');
+  events.scrollTop=events.scrollHeight;
+  const fill=$('.wizard-divider .install-progress');
+  fill.setAttribute('aria-valuenow',String(wiz.percent));
+  fill.querySelector('i').style.width=wiz.percent+'%';
 }
 function appIcon(size) {
   return host.icon_preview ? `<span class="app-icon" style="width:${size}px;height:${size}px" aria-hidden="true"></span>` : icon('modules',size);
@@ -445,8 +470,6 @@ function wizard(index) {
     <div class="wizard-main">
       <header>
         ${poster?`<b class="poster-brand">${appIcon(19)}<span>${h(project.app.name)}</span></b>`:''}
-        <span>${String(index+1).padStart(2,'0')} / ${String(steps.length).padStart(2,'0')}</span>
-        <div>${steps.map((_,i)=>`<i class="${i<=index?'passed':''}"></i>`).join('')}</div>
         ${index===0 && wiz.showLanguage?languageDropdown():''}
       </header>
       <section${step.kind==='license'?' class="license-page"':''}>
@@ -461,6 +484,7 @@ function wizard(index) {
         ${guide && layout!=='sidebar'?ferris():''}
       </section>
       <footer>
+        ${progressDivider(index,step.kind)}
         ${!finish ? button('cancel','',t(preview?'exit':'cancel')) : ''}
         ${shortcut?check('desktop-shortcut',`<span title="${h(shortcut.name)}">${th('desktopShortcut')}</span>`,shortcut.checked!==false,wiz.finishing):''}
         <div class="spacer"></div>
@@ -621,9 +645,14 @@ function startInstall() {
   goTo(wiz.steps.findIndex(s=>s.kind==='install'));
   if (preview) {
     wiz.events=[t('preview')];
-    wiz.percent=100;
-    refreshWizard();
     const simulation=wiz;
+    for(const [delay,percent] of [[0,12],[230,42],[490,73],[735,100]]) {
+      setTimeout(()=>{
+        if(!preview || wiz!==simulation || !wiz.running) return;
+        wiz.percent=percent;
+        updateProgress();
+      },delay);
+    }
     setTimeout(()=>{ if(preview && wiz===simulation && wiz.running) finishInstall(previewShortcut()); },950);
   } else {
     send('install',{directory:wiz.directory, modules:[...selectedIds()],
@@ -2209,13 +2238,11 @@ window.receive = data => {
     closeWindow();
   } else if(data.type==='progress') {
     if(host.mode==='studio') return log(data.message);
-    wiz.percent=Math.round(Math.max(0,Math.min(100,data.percent||0)));
+    if(!wiz.running) return;
+    wiz.percent=Math.round(Math.max(0,Math.min(100,Number(data.percent)||0)));
     if(data.message && data.message!==wiz.events.at(-1)) wiz.events.push(data.message);
     if(wiz.events.length>100) wiz.events.shift();
-    if($('#progress')) {
-      $('#progress').innerHTML=renderProgress();
-      $('.events').scrollTop=$('.events').scrollHeight;
-    }
+    updateProgress();
   } else if(data.type==='result') {
     if(data.action==='install') {
       if(data.ok) finishInstall(data.data?.desktop_shortcut);

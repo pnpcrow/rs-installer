@@ -57,6 +57,13 @@ async function run(browser) {
   const title=()=>el('#wizard h1').textContent();
   const active=el('#wizard-language');
   const pick=lang=>active.selectOption(lang);
+  const expectStep=async(current,total=project.steps.length)=>{
+    const bar=el('.wizard footer .wizard-divider .step-progress[role=progressbar]');
+    assert.equal(await bar.getAttribute('aria-valuenow'),String(current));
+    assert.equal(await bar.getAttribute('aria-valuemax'),String(total));
+    assert.equal(await el('.wizard header i,.wizard header [role=progressbar]').count(),0);
+    assert.doesNotMatch(await el('.wizard header').innerText(),/\d+\s*\/\s*\d+/);
+  };
   const frame=()=>page.evaluate(()=>['.wizard-main','.wizard header','.wizard section','.wizard footer'].map(selector=>{
     const {x,y,width,height}=document.querySelector(selector).getBoundingClientRect();
     return {x,y,width,height};
@@ -69,7 +76,7 @@ async function run(browser) {
   assert.equal(await title(),'Bienvenue My App');
   assert.match(await active.getAttribute('title'),/Langue de l’installation/);
   assert.equal(await active.inputValue(),'fr');
-  assert.equal(await el('.wizard header i').count(),project.steps.length);
+  await expectStep(1);
   assert.equal(await button('previous').count(),0);
   assert.equal(await button('next').textContent(),'Suivant');
   const initialFrame=await frame();
@@ -78,18 +85,21 @@ async function run(browser) {
   assert.equal(await button('next').textContent(),'다음');
   await screen('languages-ko');
   await pick('en');
+  await expectStep(1);
   assert.deepEqual(await frame(),initialFrame);
   assert.deepEqual(await last(),{action:'language',language:'en'});
   assert.equal(await el('html').getAttribute('lang'),'en');
   assert.equal(await title(),'Welcome to My App');
   assert.equal(await el('.wizard section p').innerText(),'A small app');
   await next();
+  await expectStep(2);
   assert.equal(await active.count(),0);
   assert.equal(await el('.license-text').innerText(),'Terms for My App');
   assert.equal(await button('next').isDisabled(),true);
   await click('agree-license');
   assert.equal(await button('next').textContent(),'Agree & continue');
   await back();
+  await expectStep(1);
   assert.equal(await active.inputValue(),'en');
   await pick('fr');
   assert.equal(await title(),'Bienvenue My App');
@@ -113,6 +123,7 @@ async function run(browser) {
   assert.equal((await last()).language,'en');
   assert.equal((await last()).acceptLicense,true);
   await receive({type:'result',action:'install',ok:true});
+  await expectStep(project.steps.length);
   assert.equal(await title(),'All done');
 
   // An explicit language suppresses the picker. Empty translations use the source.
@@ -152,9 +163,10 @@ async function run(browser) {
     assert.equal(await active.isDisabled(),true);
     await receive({type:'result',action:'lock-directory',ok:true,data:{...maintenance,directory,language:'en'}});
     assert.equal(await active.inputValue(),manual?'fr':'en');
-    assert.equal(await el('.wizard header i').count(),directoryFirst.steps.length+1);
+    await expectStep(1,directoryFirst.steps.length+1);
     await pick('ko');
     await click('agree-rollback'); await next();
+    await expectStep(2,directoryFirst.steps.length+1);
     assert.equal(await el('#location').inputValue(),directory);
     assert.ok(await el('#location').evaluate(el=>el.readOnly));
     assert.equal(await button('browse').count(),0);
@@ -213,6 +225,7 @@ async function run(browser) {
   const rollbackFrame=await frame();
   await pick('fr');
   assert.deepEqual(await frame(),rollbackFrame);
+  await expectStep(1,compact.steps.length+1);
   assert.equal(await button('next').isDisabled(),true);
   await click('agree-rollback');
   assert.equal(await button('next').isEnabled(),true);

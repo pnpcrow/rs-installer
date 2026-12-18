@@ -254,7 +254,32 @@ async function run(browser) {
   const poster=structuredClone(project);
   Object.assign(poster.theme,{layout:'poster',backdrop:'ferris',chromeless:true});
   const studioSetup=JSON.parse(fs.readFileSync('examples/studio/installer.json','utf8'));
+  // Step and installation progress share the same divider above the footer
+  // controls. Each track keeps a full hit-free area even at 0% completion.
+  const assertProgress=async(step,total,percent=0)=>{
+    const view=await page.locator('#wizard .wizard footer .wizard-divider').evaluate(divider=>{
+      const wizard=divider.closest('.wizard'), header=wizard.querySelector('header');
+      const bars=['.step-progress','.install-progress'].map(selector=>divider.querySelector(selector));
+      const rects=bars.map(bar=>bar.getBoundingClientRect());
+      const topButton=Math.min(...[...divider.closest('footer').querySelectorAll('button,label')].map(b=>b.getBoundingClientRect().top));
+      return {
+        headerProgress:!!header?.querySelector('i,[role=progressbar]')||/\d+\s*\/\s*\d+/.test(header?.innerText||''),
+        tracks:bars.map(bar=>[bar.getAttribute('role'),bar.getAttribute('aria-valuenow'),bar.getAttribute('aria-valuemax')]),
+        widths:bars.map(bar=>parseFloat(bar.querySelector('i').style.width)),
+        visible:rects.every(r=>r.width>0 && r.height>0 && r.left>=0 && r.right<=innerWidth+1 &&
+          r.top>=0 && r.bottom<=Math.min(topButton,innerHeight)+1),
+        overlaid:['x','y','width','height'].every(key=>Math.abs(rects[0][key]-rects[1][key])<.1)
+      };
+    });
+    assert.equal(view.headerProgress,false);
+    assert.equal(view.visible,true);
+    assert.equal(view.overlaid,true);
+    assert.deepEqual(view.tracks,[['progressbar',String(step),String(total)],['progressbar',String(percent),'100']]);
+    assert.ok(Math.abs(view.widths[0]-100*step/total)<=.51);
+    assert.equal(view.widths[1],percent);
+  };
   await init('wizard',{project:studioSetup,detection:fresh});
+  await assertProgress(1,studioSetup.steps.length);
   assert.equal(await page.locator('.wizard.poster.chromeless .backdrop.builtin').count(),1);
   const controls=page.locator('.window-actions');
   const assertGrip=async()=>{
@@ -345,8 +370,9 @@ async function run(browser) {
       if(resizable) await assertGrip();
       else assert.equal(await grip.count(),0);
       const group=await controls.boundingBox();
-      const label=await page.locator(layout==='top'?'.wizard>aside .version':'.wizard header span').boundingBox();
+      const label=await page.locator(layout==='top'?'.wizard>aside .version':'.wizard section h1').boundingBox();
       assert(label.x+label.width<=group.x||label.y>=group.y+group.height);
+      await assertProgress(1,sample.steps.length);
       await btn('window-close').hover();
       assert.equal(await btn('window-close').evaluate(b=>getComputedStyle(b).backgroundColor),'rgb(196, 43, 28)');
       assert.equal(await btn('window-minimize').evaluate(b=>getComputedStyle(b).backgroundColor),'rgba(0, 0, 0, 0)');
@@ -375,6 +401,7 @@ async function run(browser) {
     await init('wizard',{project:poster,detection:fresh});
     for(let i=0;i<4;i++){
       await assertGrip();
+      await assertProgress(i+1,poster.steps.length);
       const rect=await page.locator('.wizard-main').boundingBox();
       const bg=await page.locator('.backdrop').boundingBox();
       assert(dir==='left'?rect.x+rect.width<=bg.x+.1:bg.x+bg.width<=rect.x+.1);
@@ -404,7 +431,12 @@ async function run(browser) {
   await page.setViewportSize({width:820,height:540});
   await init('wizard',{certificate:'ab'.repeat(32),trusted:false,detection:fresh});
   await assertArt('ferris');
+  await assertProgress(1,project.steps.length);
   await screenshot('welcome');
+  await click('next');
+  await assertProgress(2,project.steps.length);
+  await click('previous');
+  await assertProgress(1,project.steps.length);
   await click('next');
   await assertArt('package');
   await screenshot('components');
@@ -415,15 +447,37 @@ async function run(browser) {
   assert.equal(await btn('next').isDisabled(),true);
   await detected('C:\\Sample App');
   await click('next');
+  await assertProgress(4,project.steps.length);
   await screenshot('review');
   await click('next');
+  await assertProgress(5,project.steps.length);
   assert.deepEqual(await last(),{action:'install',directory:'C:\\Sample App',modules:['core'],acceptLicense:false,allowBuild:false,
     mode:'install',accept_rollback:false});
   await receive({type:'progress',percent:42,message:'작업 중'});
+  await assertProgress(5,project.steps.length,42);
+  // Measure the painted fills after the transition, as well as the targets.
+  const painted=async percent=>{
+    const divider=page.locator('#wizard .wizard-divider');
+    await divider.evaluate(el=>Promise.all(el.getAnimations({subtree:true}).map(a=>a.finished)));
+    const [phase,install]=await divider.locator('i').evaluateAll(layers=>layers.map(bar=>({
+      width:100*bar.getBoundingClientRect().width/bar.parentElement.getBoundingClientRect().width,
+      color:getComputedStyle(bar).backgroundColor
+    })));
+    assert.ok(Math.abs(phase.width-500/project.steps.length)<0.1);
+    assert.ok(Math.abs(install.width-percent)<0.1);
+    assert.notEqual(phase.color,install.color);
+    assert.equal(await page.locator('#wizard [role=progressbar]').count(),2);
+  };
+  await painted(42);
   await screenshot('progress');
+  await receive({type:'progress',percent:92,message:'마무리 중'});
+  await painted(92);
   await receive({type:'result',action:'install',ok:false,message:'설치 실패'});
+  await assertProgress(5,project.steps.length,92);
   await click('retry');
+  await assertProgress(5,project.steps.length,0);
   await receive({type:'result',action:'install',ok:true,message:'완료'});
+  await assertProgress(project.steps.length,project.steps.length,100);
   await click('next');
   assert.deepEqual(await last(),{action:'quit'});
 
@@ -1346,6 +1400,7 @@ async function run(browser) {
     assert.equal((await last()).action,'install');
     assert.equal(await desktop.count(),0);
     await receive({type:'result',action:'install',ok:true,data:{desktop_shortcut:offer}});
+    await assertProgress(project.steps.length,project.steps.length,100);
   };
   await page.setViewportSize({width:820,height:540});
   await completed(shortcut,studioSetup);
@@ -1358,6 +1413,7 @@ async function run(browser) {
   await page.keyboard.press('Escape');
   assert.equal(await finishCount(),1);
   await finishReply(false);
+  await assertProgress(studioSetup.steps.length,studioSetup.steps.length,100);
   assert.match(await page.locator('.wizard-error').textContent(),/설치는 완료.*\n<unsafe>/);
   assert.equal(await page.locator('unsafe').count(),0);
   assert.equal(await btn('next').textContent(),'다시 시도');

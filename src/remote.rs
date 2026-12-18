@@ -24,25 +24,35 @@ const MAX_ENTRIES: usize = 50_000;
 const MAX_BUILD: Duration = Duration::from_secs(3600);
 const TICK: Duration = Duration::from_millis(200);
 
-fn permitted_url(url: &Url) -> bool {
-    let local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
-    (url.scheme() == "https" || (url.scheme() == "http" && local))
+fn permitted_url(url: &Url, receipt: bool) -> bool {
+    // Pre-0.9 receipts may record a local HTTP test server. They must remain
+    // readable for detection and uninstall, but never authorize a download.
+    let legacy =
+        receipt && url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+    (url.scheme() == "https" || legacy)
         && url.has_host()
         && url.username().is_empty()
         && url.password().is_none()
         && url.fragment().is_none()
 }
 
-fn artifact(module: &Module) -> Result<(Url, String)> {
+fn artifact(module: &Module, receipt: bool) -> Result<(Url, String)> {
     let (url, sha256) = match &module.source {
         Source::Download { url, sha256, .. } | Source::Build { url, sha256, .. } => (url, sha256),
         Source::Local { .. } => bail!("{} is a local module", module.id),
     };
     let url = Url::parse(url).context("invalid module URL")?;
     ensure!(
-        permitted_url(&url),
-        "module URL must be HTTPS without credentials or fragments (HTTP allowed on 127.0.0.1 and [::1])"
+        permitted_url(&url, receipt),
+        "module URL must be HTTPS without credentials or fragments"
     );
+    if let Some(tls) = module.source.tls() {
+        ensure!(
+            url.scheme() == "https",
+            "embedded certificates require HTTPS"
+        );
+        tls.validate()?;
+    }
     ensure!(
         sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()),
         "expected a 64-digit SHA-256 pin"
@@ -95,9 +105,9 @@ fn validate_paths_and_commands(module: &Module) -> Result<()> {
     Ok(())
 }
 
-pub fn validate(module: &Module) -> Result<()> {
+pub fn validate(module: &Module, receipt: bool) -> Result<()> {
     if !matches!(module.source, Source::Local { .. }) {
-        artifact(module)?;
+        artifact(module, receipt)?;
     }
     validate_paths_and_commands(module)
 }
@@ -167,7 +177,7 @@ fn acquire(
     progress: &mut Progress<'_>,
 ) -> Result<()> {
     validate_paths_and_commands(module)?;
-    let (url, pin) = artifact(module)?;
+    let (url, pin) = artifact(module, false)?;
     let entry = cache.join(&pin);
     progress(0, "모듈 캐시 확인 중")?;
     if cache.try_exists()? {
@@ -189,7 +199,7 @@ fn acquire(
         module.id
     );
     fs::create_dir_all(cache)?;
-    download(url, &entry, &pin, progress)?;
+    download(url, &entry, &pin, module.source.tls(), progress)?;
     if output.is_some() {
         ensure!(
             verified_copy(&entry, output, &pin, progress)?,
@@ -247,22 +257,38 @@ fn verified_copy(
     Ok(true)
 }
 
-fn download(url: Url, entry: &Path, pin: &str, progress: &mut Progress<'_>) -> Result<()> {
-    let scheme = url.scheme().to_owned();
+fn download(
+    url: Url,
+    entry: &Path,
+    pin: &str,
+    tls: Option<&crate::tls::Tls>,
+    progress: &mut Progress<'_>,
+) -> Result<()> {
+    let origin = tls.map(|_| url.origin());
     let mut builder = Client::builder()
+        .https_only(true)
         .user_agent(concat!("rs-installer/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
         .referer(false)
         .redirect(Policy::custom(move |r| {
-            if r.previous().len() > 5 || !permitted_url(r.url()) || r.url().scheme() != scheme {
+            if r.previous().len() > 5
+                || !permitted_url(r.url(), false)
+                || origin
+                    .as_ref()
+                    .is_some_and(|trusted| &r.url().origin() != trusted)
+            {
                 r.error("rejected module redirect")
             } else {
                 r.follow()
             }
         }));
-    if url.scheme() == "http" {
+    if matches!(url.host_str(), Some("127.0.0.1" | "[::1]")) {
         builder = builder.no_proxy();
+    }
+    // Without an override reqwest uses the OS roots (rustls-tls-native-roots).
+    if let Some(tls) = tls {
+        builder = builder.use_preconfigured_tls(tls.config()?);
     }
     let client = builder.build()?;
     'attempt: for attempt in 1..=3 {
@@ -273,6 +299,9 @@ fn download(url: Url, entry: &Path, pin: &str, progress: &mut Progress<'_>) -> R
         progress(1, "다운로드 연결 중")?;
         let mut response = match client.get(url.clone()).send() {
             Ok(r) => r,
+            Err(e) if crate::tls::is_certificate_error(&e) => {
+                return Err(e.without_url()).context("HTTPS 서버 인증서 검증 실패");
+            }
             Err(e) if attempt < 3 && (e.is_timeout() || e.is_connect()) => continue,
             Err(e) => return Err(e.without_url().into()),
         };
@@ -493,10 +522,15 @@ fn build(
 }
 
 #[cfg(test)]
+#[path = "../tests/support/https.rs"]
+pub mod https;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Cursor};
-    use std::net::TcpListener;
+    use crate::tls::{self, Mode};
+    use std::io::Cursor;
+    use std::sync::atomic::Ordering;
     use tempfile::tempdir;
     use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -504,33 +538,19 @@ mod tests {
         hex::encode(Sha256::digest(data))
     }
 
-    fn serve(data: &[u8], retry_once: bool) -> String {
-        let data = data.to_vec();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/blob", listener.local_addr().unwrap());
-        thread::spawn(move || {
-            for attempt in 0..=u8::from(retry_once) {
-                let (mut stream, _) = listener.accept().unwrap();
-                for line in BufReader::new(&stream).lines() {
-                    if line.unwrap().is_empty() {
-                        break;
-                    }
-                }
-                let status = if retry_once && attempt == 0 {
-                    "503 Busy"
-                } else {
-                    "200 OK"
-                };
-                write!(
-                    stream,
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    data.len()
-                )
-                .unwrap();
-                stream.write_all(&data).unwrap();
-            }
-        });
-        url
+    fn serve(data: &[u8], sha256: &str, retry: bool) -> Result<(https::Server, Module)> {
+        let key = rcgen::KeyPair::generate()?;
+        let cert = https::leaf()?.self_signed(&key)?;
+        let server = if retry {
+            https::Server::start_with_retry(&cert, &key, data)?
+        } else {
+            https::Server::start(&cert, &key, data)?
+        };
+        let mut m = module(&format!("https://{}/blob", server.addr), sha256);
+        if let Source::Download { tls, .. } = &mut m.source {
+            *tls = Some(tls::parse(cert.der(), Mode::Server)?);
+        }
+        Ok((server, m))
     }
 
     fn module(url: &str, sha256: &str) -> Module {
@@ -553,13 +573,17 @@ mod tests {
         for url in [
             "http://example.com",
             "http://localhost/",
+            "http://127.0.0.1/",
+            "http://[::1]/",
             "file:///C:/x",
             "https://user:pass@example.com",
         ] {
-            assert!(validate(&module(url, &pin(b"x"))).is_err());
+            assert!(validate(&module(url, &pin(b"x")), false).is_err());
         }
-        assert!(validate(&module("https://example.com", "xyz")).is_err());
-        assert!(validate(&module("https://example.com", &pin(b"x"))).is_ok());
+        assert!(validate(&module("https://example.com", "xyz"), false).is_err());
+        assert!(validate(&module("https://example.com", &pin(b"x")), false).is_ok());
+        assert!(validate(&module("http://127.0.0.1/file", &pin(b"x")), true).is_ok());
+        assert!(validate(&module("http://example.com/file", &pin(b"x")), true).is_err());
     }
 
     #[test]
@@ -568,8 +592,11 @@ mod tests {
         let temp = tempdir()?;
         let data = b"OTA";
         let hash = pin(data);
-        let m = module(&serve(data, true), &hash.to_uppercase());
+        let (server, m) = serve(data, &hash.to_uppercase(), true)?;
         prefetch(&m, cache.path(), &mut |_, _| Ok(()))?;
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+        assert_eq!(server.connections.load(Ordering::SeqCst), 2);
+        drop(server);
         let installed = prepare(&m, temp.path(), cache.path(), true, &mut |_, _| Ok(()))?;
         assert_eq!(fs::read(&installed)?, data);
         fs::write(cache.path().join(&hash), b"bad")?;
@@ -578,7 +605,7 @@ mod tests {
         assert_eq!(fs::read(installed)?, data);
         assert_eq!(fs::read_dir(other.path())?.count(), 0);
         // A normal online installation replaces a stale cache atomically.
-        let online = module(&serve(data, false), &hash);
+        let (_server, online) = serve(data, &hash, false)?;
         let fresh = prepare(&online, other.path(), cache.path(), false, &mut |_, _| {
             Ok(())
         })?;
@@ -590,7 +617,7 @@ mod tests {
     #[test]
     fn mismatched_pin_is_not_cached() -> Result<()> {
         let cache = tempdir()?;
-        let m = module(&serve(b"bad", false), &pin(b"good"));
+        let (_server, m) = serve(b"bad", &pin(b"good"), false)?;
         let error = prefetch(&m, cache.path(), &mut |_, _| Ok(())).unwrap_err();
         assert!(error.to_string().contains("SHA-256"));
         assert_eq!(fs::read_dir(cache.path())?.count(), 0);
@@ -603,7 +630,7 @@ mod tests {
         let hash = pin(b"new");
         let entry = cache.path().join(&hash);
         fs::write(&entry, b"old")?;
-        let m = module(&serve(b"new", false), &hash);
+        let (_server, m) = serve(b"new", &hash, false)?;
         let mut downloading = false;
         let error = prefetch(&m, cache.path(), &mut |percent, _| {
             downloading |= percent == 1;
@@ -647,9 +674,10 @@ mod tests {
         let cache = tempdir()?;
         let temp = tempdir()?;
         let bytes = zip_bytes("source/main.rs", br#"fn main() { println!("built"); }"#);
-        let mut m = module(&serve(&bytes, false), &pin(&bytes));
+        let (_server, mut m) = serve(&bytes, &pin(&bytes), false)?;
         m.source = Source::Build {
-            url: artifact(&m)?.0.into(),
+            url: artifact(&m, false)?.0.into(),
+            tls: m.source.tls().cloned(),
             sha256: pin(&bytes),
             commands: vec![vec![
                 "rustc".into(),

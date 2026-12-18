@@ -70,6 +70,7 @@ const wizardText = {
   ko: {
     ...kinds, ...sourceKinds,
     setup:'설치', destination:'설치 경로', items:'설치 항목', publisher:'게시자', sources:'다운로드 출처',
+    fileHash:'파일 SHA-256', tlsServer:'서버 인증서 고정', tlsCa:'내장 CA만 신뢰',
     trusted:'Windows에서 신뢰하는 서명', untrusted:'Windows에서 신뢰하지 않는 서명', certificate:'인증서 확인',
     commands:'소스 빌드 명령 확인', permission:'소스 빌드 권한',
     allowBuild:'게시자와 소스를 확인했으며, 내 사용자 권한으로 빌드 명령을 실행하는 데 동의합니다.',
@@ -103,6 +104,7 @@ const wizardText = {
     review:'Ready to install', custom:'Information', install:'Installing', finish:'Installation complete',
     local:'Local files', download:'OTA download', build:'Build from source',
     setup:'Install', destination:'Location', items:'Modules', publisher:'Publisher', sources:'Download sources',
+    fileHash:'File SHA-256', tlsServer:'Pinned server certificate', tlsCa:'Embedded CAs only',
     trusted:'Signature trusted by Windows', untrusted:'Signature not trusted by Windows', certificate:'View certificate',
     commands:'Review source build commands', permission:'Permission to build from source',
     allowBuild:'I have checked the publisher and source code. I agree to run these build commands with my user permissions.',
@@ -280,6 +282,16 @@ function insertVariables(value) {
 function check(action,label,checked,disabled=false) {
   return `<label class="checkbox"><input type="checkbox" data-action="${h(action)}" ${checked?'checked':''} ${disabled?'disabled':''}><span>${label}</span></label>`;
 }
+function tlsFingerprints(tls) {
+  return `<div class="tls-fingerprints">${tls.certificates.map(cert=>`<code>${h(cert.sha256)}</code>`).join('')}</div>`;
+}
+function sourceDetails(m) {
+  return `<div class="build-details"><b>${h(m.name)}</b> · ${h(m.url)}
+    <pre>${t('fileHash')}  ${h(m.sha256)}</pre>
+    ${m.tls?`<div class="tls-review">HTTPS · ${t(m.tls.mode==='ca'?'tlsCa':'tlsServer')} · SHA-256
+      ${tlsFingerprints(m.tls)}</div>`:''}
+    ${m.kind==='build'?`<pre>${h(m.commands.map(cmd=>JSON.stringify(cmd)).join('\n'))}</pre>`:''}</div>`;
+}
 function review() {
   const modules = selection();
   const downloads = modules.filter(m=>m.kind==='download');
@@ -292,8 +304,7 @@ function review() {
   </dl>
   ${certificate()}
   ${downloads.length?`<details><summary>${t('sources')} (${downloads.length})</summary>
-    ${downloads.map(m=>`<div class="build-details"><b>${h(m.name)}</b> · ${h(m.url)}
-      <pre>SHA-256  ${h(m.sha256)}</pre></div>`).join('')}</details>`:''}
+    ${downloads.map(sourceDetails).join('')}</details>`:''}
   ${needsBuildConsent(modules) ? buildConsent() : ''}`;
 }
 function certificate() {
@@ -302,9 +313,7 @@ function certificate() {
     <code>SHA-256  ${h(host.certificate)}</code></details>`;
 }
 function buildConsent() {
-  const commands = selection().filter(m => m.kind==='build').map(m =>
-    `<div class="build-details"><b>${h(m.name)}</b> · ${h(m.url)}
-      <pre>SHA-256  ${h(m.sha256)}\n${h(m.commands.map(cmd=>JSON.stringify(cmd)).join('\n'))}</pre></div>`).join('');
+  const commands = selection().filter(m => m.kind==='build').map(sourceDetails).join('');
   return `<div class="permission">
     <details><summary>${t('commands')}</summary>${commands}</details>
     ${check('agree-build',t('allowBuild'),wiz.allowBuild)}
@@ -1079,6 +1088,32 @@ function packageSummary() {
   ask('배포 요약',`<dl class="package-summary">${rows.map(([label,value])=>`<dt>${label}</dt><dd>${h(value)}</dd>`).join('')}</dl>
     ${packageIssues().map(s=>info(s,true)).join('')}`,'닫기');
 }
+function tlsPolicy(url) {
+  return url.trim() && !/^https:\/\//i.test(url.trim())
+    ? info('다운로드 URL은 https://로 시작해야 합니다.',true)
+    : '<small>다운로드는 HTTPS만 허용합니다. 인증서를 내장하면 같은 호스트와 포트로만 리디렉션할 수 있습니다.</small>';
+}
+function tlsSettings(module) {
+  const {tls}=module;
+  const mode=tls?.mode==='ca'?'tlsCa':'tlsServer';
+  const action=tls?'로 교체':' 가져오기';
+  return `<section class="tls-settings" aria-label="HTTPS 인증서 검증">
+    <div class="row">${icon('validate',18)}<b>HTTPS 인증서 검증</b>
+      <span class="tls-mode">${tls?wizardText.ko[mode]+' · '+tls.certificates.length+'개':'시스템 인증서로 검증'}</span>
+      <div class="spacer"></div>${tls?button('reset-tls','refresh','시스템 인증서로 복원'):''}
+    </div>
+    ${tls?`<small>${tls.mode==='ca'?'내장한 CA를 통해 검증된 서버 인증서만 허용합니다.':'서버 인증서가 내장한 인증서 중 하나와 정확히 일치해야 합니다.'}
+      호스트 이름과 유효 기간도 확인합니다.</small>
+      <div class="tls-list"><small>인증서 지문 · SHA-256</small>${tlsFingerprints(tls)}</div>`:
+      '<small>이 모듈을 다운로드할 때만 사용할 서버 인증서나 인증 기관(CA)을 지정할 수 있습니다.</small>'}
+    <div class="row">
+      ${button('import-tls:server','open','서버 인증서'+action,'서버 인증서'+action,'outline')}
+      ${button('import-tls:ca','open','CA 인증서'+action,'CA 인증서'+action,'outline')}
+      <small>공개 인증서 · PEM 최대 8개 또는 DER 1개</small>
+    </div>
+    <div id="tls-policy" role="status">${tlsPolicy(module.url)}</div>
+  </section>`;
+}
 function moduleEditor() {
   const m=project.modules[item];
   if(!m) return `<div class="sheet"><div class="form"><h2>설치 모듈</h2>${button('add-module','plus','모듈 추가')}</div></div>`;
@@ -1095,7 +1130,7 @@ function moduleEditor() {
     <div class="row">${field(p+'required','필수 설치','bool')+field(p+'selected','기본 선택','bool')}</div>
     <h3>${sourceKinds[m.kind]}</h3>
     ${m.kind==='local'?`<div class="pick">${field(p+'path','프로젝트 기준 상대 경로')+button('pick-folder','directory','폴더')+button('pick-file','license','파일')}</div>`:
-      field(p+'url','다운로드 URL','text','https://')+field(p+'sha256','SHA-256','text','64자리 해시')+
+      field(p+'url','다운로드 URL','text','https://')+field(p+'sha256','다운로드 파일 SHA-256','text','64자리 해시')+tlsSettings(m)+
       (m.kind==='download'?field(p+'archive','ZIP 압축 해제','bool'):
         `${field(p+'work_dir','소스 ZIP 루트 기준 작업 폴더')}
         <div class="row"><b>빌드 명령</b>${button('command','plus','추가')}</div>
@@ -1323,8 +1358,10 @@ function undo(dir) {
 function changeSource(m,kind) {
   const {url='',sha256=''}=m;
   for(const key of ['url','sha256','path','commands','output','work_dir','archive']) delete m[key];
-  if(kind==='local') m.path='payload';
-  else if(kind==='download') Object.assign(m,{url,sha256,archive:true});
+  if(kind==='local') {
+    delete m.tls;
+    m.path='payload';
+  } else if(kind==='download') Object.assign(m,{url,sha256,archive:true});
   else Object.assign(m,{url,sha256,commands:[['cargo','build','--release','--locked']],work_dir:'',
     output:'target/release/app.exe',target:m.target||'app.exe'});
 }
@@ -1402,6 +1439,7 @@ function insertRecord(path) {
 
 const actionNames={save:'저장',validate:'검증',build:'빌드'};
 let pending='';
+let tlsPicker=null;
 function studioAction(key,arg,idx) {
   if(key==='studio-theme') {
     host.studio_theme=host.studio_theme==='mint'?'ferris':'mint';
@@ -1502,6 +1540,15 @@ function studioAction(key,arg,idx) {
         project.theme.background_image=host.background_preview='';
         if(project.theme.backdrop==='image') project.theme.backdrop='none';
       }
+      break;
+    case 'import-tls': {
+      if(tlsPicker) return;
+      const module=project.modules[item];
+      tlsPicker={module,url:module.url,mode:arg};
+      return send(key,{mode:arg});
+    }
+    case 'reset-tls':
+      delete project.modules[item].tls;
       break;
     case 'pick-folder':case 'pick-file':
       picker='modules.'+item+'.path';return send('pick',{folder:key==='pick-folder'});
@@ -1617,6 +1664,7 @@ document.addEventListener('input',e=>{
       button.setAttribute('aria-pressed',String(presets[i].name===name)));
   }
   if(path==='app.name') $('.file').textContent=value;
+  if(key==='url') $('#tls-policy').innerHTML=tlsPolicy(value);
   if(path.startsWith('shortcuts.')) $('[data-bind="autoupdate.executable"]').placeholder=restartHint();
   if(key==='name'&&tab==='modules') $('.nav-item.selected strong').textContent=value;
   if(key==='depends') {
@@ -1790,6 +1838,23 @@ window.receive = data => {
     } else if(data.action==='import-eula' && host.mode==='studio') {
       if(!data.ok) return notice(data.message);
       if(data.data) replaceLicense(data.data,true);
+    } else if(data.action==='import-tls' && host.mode==='studio') {
+      // A later selection, undo or project reload must not inherit a picker result.
+      const request=tlsPicker, module=project.modules[item];
+      tlsPicker=null;
+      if(!request || preview || tab!=='modules' || request.module!==module ||
+        module.kind==='local' || module.url!==request.url) return;
+      if(!data.ok) return notice(data.message);
+      const tls=data.data;
+      if(!tls) return;
+      if(tls.mode!==request.mode || !Array.isArray(tls.certificates) || !tls.certificates.length ||
+        !tls.certificates.every(cert=>cert?.der && /^[0-9a-f]{64}$/.test(cert.sha256)))
+        return notice('인증서 정보를 확인할 수 없습니다. 파일을 다시 선택하세요.');
+      module.tls=tls;
+      remember();
+      render();
+      $('.tls-settings').scrollIntoView({block:'nearest'});
+      $(`[data-action="import-tls:${request.mode}"]`).focus({preventScroll:true});
     } else if(data.action==='pick-asset' && host.mode==='studio') {
       if(!data.ok) return data.message && notice(data.message);
       if(!data.data) return;

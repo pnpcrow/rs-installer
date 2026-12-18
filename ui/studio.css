@@ -241,6 +241,17 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .dependency-list button {height:27px;padding:0 8px;border-color:var(--line);white-space:normal;overflow-wrap:anywhere}
 .studio .dependency-list .on {color:var(--studio-highlight);background:var(--active)}
 .dependency-list .i {width:14px}
+.tls-settings {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:14px 16px;
+  background:var(--surface);border:1px solid var(--line);border-radius:10px}
+.tls-settings .row {gap:8px;flex-wrap:wrap}
+.tls-settings .row>.i,.tls-mode {color:var(--studio-highlight)}
+.tls-mode {background:var(--active);font-size:12px;padding:3px 8px;border-radius:5px}
+.tls-settings button {font-size:12px}
+.tls-settings [data-action="reset-tls"] {height:25px;padding:0 5px}
+.tls-list {background:var(--record-bg);border-radius:6px;padding:10px 12px}
+.tls-fingerprints {display:grid;grid-template-columns:minmax(0,1fr);gap:5px;margin-top:4px}
+.tls-fingerprints code {font-size:12px;word-break:break-all;user-select:all}
+.tls-review {margin:6px 0}
 .record,.pick {display:flex;align-items:end;gap:9px}
 .record .field,.pick .field {flex:1}
 .record {margin-bottom:10px}

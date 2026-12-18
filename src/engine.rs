@@ -143,7 +143,7 @@ fn read_receipt(dir: &Path) -> Result<Option<Receipt>> {
                 .any(|(k, n)| *k == r.key && *n == r.name);
         }
     }
-    receipt.project.validate()?;
+    receipt.project.validate_receipt()?;
     ensure!(
         receipt.project.package_format == model::PackageFormat::Exe,
         "expected EXE receipt"
@@ -169,6 +169,17 @@ fn save_receipt(path: &Path, r: &Receipt, legacy: bool) -> Result<()> {
     let fields = out["project"].as_object_mut().context("invalid receipt")?;
     fields.remove("autoupdate");
     fields.remove("icon");
+    // Download trust always comes from the signed package. Keep receipts
+    // readable by earlier uninstallers that reject unknown module fields.
+    for module in fields["modules"]
+        .as_array_mut()
+        .context("invalid modules")?
+    {
+        module
+            .as_object_mut()
+            .context("invalid module")?
+            .remove("tls");
+    }
     // The wizard reads its artwork from the package, never the receipt.
     // Pre-0.5 cached uninstallers reject unknown theme fields.
     let theme = fields["theme"].as_object_mut().context("invalid theme")?;

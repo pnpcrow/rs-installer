@@ -264,6 +264,9 @@ pub enum Source {
     },
     Download {
         url: String,
+        /// Omit to verify HTTPS with the system's trusted roots.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<crate::tls::Tls>,
         #[schemars(regex(pattern = r"^[0-9a-fA-F]{64}$"))]
         sha256: String,
         #[serde(default)]
@@ -271,6 +274,9 @@ pub enum Source {
     },
     Build {
         url: String,
+        /// Applies only to the source archive, not to processes launched during the build.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls: Option<crate::tls::Tls>,
         #[schemars(regex(pattern = r"^[0-9a-fA-F]{64}$"))]
         sha256: String,
         /// Each command is an argv array. The first item names an executable on PATH.
@@ -280,6 +286,15 @@ pub enum Source {
         work_dir: String,
         output: String,
     },
+}
+
+impl Source {
+    pub fn tls(&self) -> Option<&crate::tls::Tls> {
+        match self {
+            Self::Download { tls, .. } | Self::Build { tls, .. } => tls.as_ref(),
+            Self::Local { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -385,6 +400,14 @@ pub fn id_ok(s: &str) -> bool {
 
 impl Project {
     pub fn validate(&self) -> Result<()> {
+        self.validate_inner(false)
+    }
+
+    pub fn validate_receipt(&self) -> Result<()> {
+        self.validate_inner(true)
+    }
+
+    fn validate_inner(&self, receipt: bool) -> Result<()> {
         ensure!(
             matches!(self.wizard_language.as_str(), "ko" | "en"),
             "wizard_language must be ko or en"
@@ -538,7 +561,8 @@ impl Project {
                 Source::Local { path } => {
                     relative(path, false)?;
                 }
-                _ => crate::remote::validate(m).with_context(|| format!("module {}", m.id))?,
+                _ => crate::remote::validate(m, receipt)
+                    .with_context(|| format!("module {}", m.id))?,
             }
         }
         self.resolve(Some(

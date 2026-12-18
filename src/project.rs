@@ -43,6 +43,12 @@ pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
 pub fn save_json(path: &Path, v: &impl Serialize) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(v)?;
     bytes.push(b'\n');
+    if path.file_name().is_some_and(|name| name == MANIFEST) {
+        ensure!(
+            bytes.len() <= 4 * 1024 * 1024,
+            "installer.json exceeds 4 MiB"
+        );
+    }
     atomic(path, &bytes)
 }
 

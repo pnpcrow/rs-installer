@@ -751,7 +751,107 @@ async function run(browser) {
   assert.deepEqual((await last()).project.requirements,shared.requirements);
   assert.equal((await last()).script,draft.script);
   assert.equal('both' in await last(),false);
+  const remoteProject=(await last()).project;
   await receive({type:'result',action:'save',ok:true});
+
+  // Only an explicit file selection changes a module's HTTPS policy.
+  const server={mode:'server',certificates:[
+    {der:'U2VydmVyMQ==',sha256:'ab'.repeat(32)},{der:'U2VydmVyMg==',sha256:'cd'.repeat(32)}]};
+  const ca={mode:'ca',certificates:[{der:'Um9vdENB',sha256:'ef'.repeat(32)}]};
+  const importTls=async mode=>{
+    await click('import-tls:'+mode);
+    assert.deepEqual(await last(),{action:'import-tls',mode});
+  };
+  const replyTls=data=>receive({type:'result',action:'import-tls',ok:true,data});
+  const fingerprints=page.locator('.tls-fingerprints code');
+  const tlsMode=page.locator('.tls-mode');
+  const checkHttps=async index=>{
+    const url=bind(`modules.${index}.url`), warning=page.locator('#tls-policy .warning');
+    await url.fill('http://127.0.0.1/source.zip');
+    assert.match(await warning.innerText(),/https:\/\//);
+    await url.fill('');
+    assert.equal(await warning.count(),0);
+    await url.fill(remoteProject.modules[index].url);
+    assert.equal(await warning.count(),0);
+  };
+  assert(!remoteProject.modules.some(m=>'tls' in m));
+  assert(!await page.evaluate(()=>messages.some(m=>m.action==='import-tls')));
+  remoteProject.modules[1].sha256='12'.repeat(32);
+  remoteProject.modules[2].sha256='34'.repeat(32);
+  await page.setViewportSize({width:1024,height:650});
+  await init('studio',{project:remoteProject});
+  await click('tab:modules');
+  assert.equal(await tlsMode.count(),0);
+  await click('choose:1');
+  assert.match(await tlsMode.innerText(),/시스템 인증서/);
+  await importTls('server');
+  await click('choose:2');
+  await replyTls(server);
+  assert.equal(await fingerprints.count(),0);
+  await checkHttps(2);
+  await click('choose:1');
+  assert.equal(await fingerprints.count(),0);
+  await importTls('server');
+  await replyTls(server);
+  assert.deepEqual(await fingerprints.allTextContents(),server.certificates.map(c=>c.sha256));
+  assert.ok(await page.locator('.sheet').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.doesNotMatch(await page.locator('.tls-settings').innerHTML(),/U2VydmVy/);
+  await screenshot('tls-server');
+  await checkHttps(1);
+  await importTls('ca');
+  await replyTls(null);
+  await importTls('ca');
+  await receive({type:'result',action:'import-tls',ok:false,message:'잘못된 인증서'});
+  assert.match(await page.locator('#prompt').innerText(),/잘못된 인증서/);
+  await accept.click();
+  assert.equal(await fingerprints.count(),2);
+  await importTls('ca');
+  await replyTls(ca);
+  assert.match(await tlsMode.innerText(),/내장 CA/);
+  await click('undo');
+  assert.equal(await fingerprints.count(),2);
+  await click('choose:2');
+  await importTls('ca');
+  await replyTls(ca);
+  await bind('modules.2.kind').selectOption('build');
+  assert.equal(await fingerprints.innerText(),ca.certificates[0].sha256);
+  await bind('modules.2.kind').selectOption('download');
+  await click('save');
+  const pinned=(await last()).project;
+  assert.deepEqual(pinned.modules.map(m=>m.tls),[undefined,server,ca]);
+  await receive({type:'result',action:'save',ok:true});
+  await init('studio',{project:pinned});
+  await click('tab:modules');
+  await click('choose:2');
+  assert.equal(await fingerprints.innerText(),ca.certificates[0].sha256);
+  await click('reset-tls');
+  assert.match(await tlsMode.innerText(),/시스템 인증서/);
+  await click('choose:1');
+  await bind('modules.1.kind').selectOption('local');
+  assert.equal(await tlsMode.count(),0);
+  await click('save');
+  assert(!(await last()).project.modules.some(m=>'tls' in m));
+  await receive({type:'result',action:'save',ok:true});
+
+  await page.setViewportSize({width:680,height:470});
+  for(const language of ['ko','en']) {
+    const steps=language==='ko'?project.steps:JSON.parse(fs.readFileSync('templates/steps.en.json','utf8'));
+    const reviewProject={...pinned,steps:steps.slice(3),wizard_language:language,
+      modules:pinned.modules.map((m,i)=>({...m,name:['Core','Tools','Extras'][i]})),theme:{...project.theme,resizable:false}};
+    await init('wizard',{project:reviewProject,detection:fresh});
+    for(const summary of await page.locator('.wizard summary').all()) await summary.click();
+    assert.match(await page.locator('.permission .tls-review').innerText(),language==='ko'?/서버 인증서 고정/:/Pinned server/);
+    assert.match(await page.locator('.tls-review').first().innerText(),language==='ko'?/내장 CA/:/Embedded CAs/);
+    assert.deepEqual(await fingerprints.allTextContents(),[...ca.certificates,...server.certificates].map(c=>c.sha256));
+    assert.match(await page.locator('.permission .build-details').innerText(),/12121212/);
+    assert.ok(await page.locator('.wizard section').evaluate(el=>el.scrollWidth<=el.clientWidth));
+    assert.doesNotMatch(await page.locator('.wizard').innerHTML(),/U2VydmVy|Um9vdENB/);
+    await screenshot('tls-review-'+language);
+    assert(await btn('next').isDisabled());
+    await click('agree-build');
+    assert(await btn('next').isEnabled());
+  }
+  await page.setViewportSize({width:1376,height:860});
   await init('studio',{project:{...project,package_format:'msi'}});
   await click('enable-eula');
   assert.equal(await bind('steps.1.body').inputValue(),eula_templates.ko);

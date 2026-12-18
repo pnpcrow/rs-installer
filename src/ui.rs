@@ -308,6 +308,12 @@ mod desktop {
             "import-eula" if studio => picker
                 .add_filter("사용권 계약 (UTF-8 텍스트)", &["txt", "md"])
                 .pick_file(),
+            "import-tls" if studio => picker
+                .add_filter(
+                    "HTTPS 공개 인증서 (PEM, DER)",
+                    &["pem", "der", "crt", "cer"],
+                )
+                .pick_file(),
             "pick-asset" if studio => match msg["kind"].as_str() {
                 Some("icon") => picker.add_filter("앱 아이콘", &["ico", "png"]).pick_file(),
                 Some("background") => picker
@@ -325,6 +331,13 @@ mod desktop {
         };
         match action {
             "import-eula" => Ok(response(action, Ok(json!(eula::read_text(&path)?)))),
+            "import-tls" => {
+                let mode = serde_json::from_value(msg["mode"].clone())?;
+                Ok(response(
+                    action,
+                    Ok(json!(crate::tls::import(&path, mode)?)),
+                ))
+            }
             "new" | "open" => {
                 let folder = if action == "new" {
                     project::init(&path, "my-app", "My App", "ko")?;
@@ -653,12 +666,11 @@ mod desktop {
                             value["revision"] = msg["revision"].clone();
                             reply(&value);
                         }
-                        "open" | "new" | "pick" | "pick-asset" | "import-eula" | "browse" => {
-                            match dialog(&action, &msg, &mut root, studio) {
-                                Ok(data) => reply(&data),
-                                Err(e) => reply(&response(&action, Err(e))),
-                            }
-                        }
+                        "open" | "new" | "pick" | "pick-asset" | "import-eula" | "import-tls"
+                        | "browse" => match dialog(&action, &msg, &mut root, studio) {
+                            Ok(data) => reply(&data),
+                            Err(e) => reply(&response(&action, Err(e))),
+                        },
                         "save" | "validate" | "build" if studio => {
                             busy = true;
                             let send = worker.clone();

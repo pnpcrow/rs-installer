@@ -14,6 +14,7 @@ mod package;
 mod project;
 mod remote;
 mod sign;
+mod tls;
 mod transaction;
 mod ui;
 
@@ -87,6 +88,20 @@ enum Action {
         file: Option<PathBuf>,
         /// Remove the license step
         #[arg(long, group = "source")]
+        remove: bool,
+    },
+    /// Show or set a remote module's HTTPS trust policy (system roots by default)
+    Tls {
+        root: PathBuf,
+        module: String,
+        /// Only trust these issuing CA certificates (PEM bundle or single DER)
+        #[arg(long, group = "trust", value_name = "PATH")]
+        ca: Option<PathBuf>,
+        /// Only trust these exact server certificates (PEM bundle or single DER)
+        #[arg(long, group = "trust", value_name = "PATH")]
+        server: Option<PathBuf>,
+        /// Remove embedded certificates and use system roots
+        #[arg(long, group = "trust")]
         remove: bool,
     },
     /// Read the project, optionally selecting a JSON Pointer
@@ -314,6 +329,13 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
             file,
             remove,
         } => eula::command(&root, standard, file.as_deref(), remove),
+        Tls {
+            root,
+            module,
+            ca,
+            server,
+            remove,
+        } => tls::command(&root, &module, ca.as_deref(), server.as_deref(), remove),
         Audit { dir } => engine::audit(&dir),
         Get { root, pointer } => {
             let p = SourceProject::load(&root)?.project;

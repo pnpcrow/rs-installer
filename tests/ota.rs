@@ -1,16 +1,20 @@
 //! A real signed package with an embedded file, an OTA ZIP and a Cargo source ZIP.
 #![cfg(windows)]
 
+#[path = "support/https.rs"]
+pub mod https;
+
 use anyhow::{Context, Result, ensure};
+use https::{HOST, Server, leaf};
+use rcgen::KeyPair;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{BufRead, BufReader, Cursor, Write},
-    net::TcpListener,
+    io::{Cursor, Write},
     path::Path,
     process::Command,
-    thread,
+    sync::atomic::Ordering::SeqCst,
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -43,6 +47,7 @@ fn prefetch_offline_install_repair_uninstall() -> Result<()> {
         // The test has its own project key, cache, lock and build scratch space.
         cmd.env_remove("RSI_SIGN_THUMBPRINT")
             .env_remove("RSI_TIMESTAMP_URL")
+            .env("NO_PROXY", HOST)
             .env("TMP", workspace.path())
             .env("TEMP", workspace.path())
             .arg(action)
@@ -71,8 +76,10 @@ fn prefetch_offline_install_repair_uninstall() -> Result<()> {
     ])?;
     let assets_hash = hex::encode(Sha256::digest(&assets));
     let source_hash = hex::encode(Sha256::digest(&sources));
-    let http = TcpListener::bind("127.0.0.1:0")?;
-    let base = format!("http://{}", http.local_addr()?);
+    let key = KeyPair::generate()?;
+    let cert = leaf()?.self_signed(&key)?;
+    let lang = Server::start(&cert, &key, &assets)?;
+    let tool = Server::start(&cert, &key, &sources)?;
     let manifest = root.join("installer.json");
     let mut config: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
     config["register_uninstaller"] = false.into();
@@ -81,16 +88,22 @@ fn prefetch_offline_install_repair_uninstall() -> Result<()> {
         .context("missing modules")?;
     modules.push(json!({
         "id": "lang", "name": "한국어", "selected": false,
-        "kind": "download", "url": format!("{base}/lang.zip"), "sha256": assets_hash,
+        "kind": "download", "url": format!("https://{}/lang.zip", lang.addr), "sha256": assets_hash,
         "archive": true, "target": "languages"
     }));
     modules.push(json!({
         "id": "tool", "name": "Offline build", "selected": false, "depends": ["lang"],
-        "kind": "build", "url": format!("{base}/src.zip"), "sha256": source_hash,
+        "kind": "build", "url": format!("https://{}/src.zip", tool.addr), "sha256": source_hash,
         "work_dir": "demo", "commands": [["cargo","build","--frozen","--release"]],
         "output": "target/release/demo.exe", "target": "bin/tool.exe"
     }));
     fs::write(manifest, serde_json::to_vec_pretty(&config)?)?;
+    let pin = workspace.path().join("server.der");
+    fs::write(&pin, cert.der())?;
+    for id in ["lang", "tool"] {
+        run(rsi("tls", &root).args([id, "--server"]).arg(&pin))?;
+    }
+    fs::remove_file(pin)?;
     run(&mut rsi("build", &root))?;
     let setup = fs::read_dir(root.join("dist"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -98,35 +111,12 @@ fn prefetch_offline_install_repair_uninstall() -> Result<()> {
         .context("missing signed installer")?;
 
     // Exercise a network install directly from the signed EXE, then prefetch
-    // into a separate cache and disconnect the server for offline maintenance.
-    let server = thread::spawn(move || -> Result<()> {
-        for _ in 0..4 {
-            let (mut conn, _) = http.accept()?;
-            let mut lines = BufReader::new(&conn).lines();
-            let request = lines.next().context("missing request")??;
-            for line in lines {
-                if line?.is_empty() {
-                    break;
-                }
-            }
-            let body = match request.split_whitespace().nth(1) {
-                Some("/lang.zip") => &assets,
-                Some("/src.zip") => &sources,
-                _ => anyhow::bail!("unexpected request: {request}"),
-            };
-            write!(
-                conn,
-                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            )?;
-            conn.write_all(body)?;
-        }
-        Ok(())
-    });
+    // into a separate cache and disconnect both servers for offline maintenance.
     let live_dir = workspace.path().join("online");
     let mut live = Command::new(&setup);
     live.env("TMP", workspace.path())
         .env("TEMP", workspace.path())
+        .env("NO_PROXY", HOST)
         .args([
             "install",
             "--silent",
@@ -153,7 +143,9 @@ fn prefetch_offline_install_repair_uninstall() -> Result<()> {
         .arg(&cache))?;
     assert!(cache.join(&source_hash).is_file());
     assert!(cache.join(&assets_hash).is_file());
-    server.join().expect("loopback server crashed")?;
+    assert_eq!(lang.requests.load(SeqCst), 2);
+    assert_eq!(tool.requests.load(SeqCst), 2);
+    drop((lang, tool));
 
     let offline = |action| {
         let mut cmd = rsi(action, &setup);

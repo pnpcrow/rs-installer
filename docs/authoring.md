@@ -48,6 +48,7 @@ rsi verify $result.msi.output
 | `theme.welcome_art` | [시작 일러스트](themes.md)를 `ferris`, `package`, `none` 중에서 선택. 새 프로젝트의 기본값은 `ferris`, 필드가 없는 기존 프로젝트는 `package` |
 | `steps` | 각 단계는 `kind`, `title`, `body`, `next`로 구성. `next`가 비어 있으면 자동 버튼 문구 사용 |
 | `modules` | 공통 필드는 `id`, `name`, `description`, `required`, `selected`, `depends`, `kind`, `target` |
+| `modules[].tls` | `download`, `build` 모듈의 [HTTPS 인증서 설정](remote.md#https-인증서-내장). `mode`는 `ca` 또는 `server`이고 `certificates`는 인증서 배열입니다. 생략하면 시스템 인증서 저장소를 사용합니다. 모든 모듈 다운로드 URL은 HTTPS여야 합니다. |
 | `requirements` | `min_free_mb`는 설치 드라이브 최소 여유 공간(MiB), `tools`는 PATH에서 찾을 실행 파일 이름 배열 |
 | `script` | UTF-8 JavaScript 파일. 기본값은 `hooks.js` |
 | `register_uninstaller` | Windows 설치된 앱 목록에 등록. 기본값은 `true` |
@@ -67,6 +68,7 @@ rsi verify $result.msi.output
 | `rsi schema` | 프로젝트의 JSON Schema 출력 |
 | `rsi themes` | 스튜디오와 공유하는 테마 템플릿의 ID, 표시 이름, 전체 설정을 JSON 배열로 출력 |
 | `rsi eula <폴더>` | 현재 사용권 계약 단계 또는 `null` 출력. `--standard`로 기본 문안 적용, `--file <경로>`로 자체 약관 불러오기, `--remove`로 삭제 |
+| `rsi tls <폴더> <모듈ID>` | 모듈의 HTTPS 검증 설정 조회. `--ca <파일>`로 신뢰할 CA 지정, `--server <파일>`로 서버 인증서 고정, `--remove`로 시스템 인증서 검증 복원 |
 | `rsi get <폴더> [/app/version]` | 전체 또는 JSON Pointer로 선택한 값 읽기 |
 | `rsi set <폴더> /app/version -` | 기존 값을 JSON으로 교체. 마지막 인수가 `-`이면 표준 입력을 읽음 |
 | `rsi apply <폴더>` | stdin의 JSON Merge Patch 적용. 객체는 병합, 배열은 전체 교체, null은 필드 제거 |

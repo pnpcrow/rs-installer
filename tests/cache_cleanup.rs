@@ -1,16 +1,19 @@
 //! Disposable downloads and build trees must not outlive an installation attempt.
 #![cfg(windows)]
 
+#[path = "support/https.rs"]
+pub mod https;
+
 use anyhow::{Context, Result, ensure};
+use https::{HOST, Server, leaf};
+use rcgen::KeyPair;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Cursor, Write},
-    net::{TcpListener, TcpStream},
+    io::{Cursor, Write},
     path::{Path, PathBuf},
     process::Command,
-    thread,
 };
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
     INSTALLSTATE_DEFAULT, INSTALLSTATE_UNKNOWN, MsiQueryProductStateW,
@@ -70,6 +73,7 @@ fn exercise(paired: bool) -> Result<()> {
         command
             .env_remove("RSI_SIGN_THUMBPRINT")
             .env_remove("RSI_TIMESTAMP_URL")
+            .env("NO_PROXY", HOST)
             .env("LOCALAPPDATA", &home)
             .env("TMP", &scratch)
             .env("TEMP", &scratch)
@@ -94,15 +98,17 @@ fn exercise(paired: bool) -> Result<()> {
     let lang_pin = hex::encode(Sha256::digest(LANGUAGE));
     let cache = home.join("RSInstaller/cache");
     let cached = [cache.join(&pin), cache.join(&lang_pin)];
-    let http = TcpListener::bind("127.0.0.1:0")?;
-    let address = http.local_addr()?;
-    let url = format!("http://{address}/source.zip");
+    let key = KeyPair::generate()?;
+    let cert = leaf()?.self_signed(&key)?;
+    let lang = Server::start(&cert, &key, LANGUAGE.as_bytes())?;
+    let tool = Server::start(&cert, &key, &source)?;
+    let url = format!("https://{}/source.zip", tool.addr);
     let id = format!("RsiCache{}", uuid::Uuid::new_v4().simple());
     let mut config =
         run(cli("init", &project).args(["--id", &id, "--name", &id]))?["project"].take();
     config["register_uninstaller"] = paired.into();
     config["modules"] = json!([
-        {"id":"lang","name":"Language","kind":"download","url":format!("http://{address}/lang.txt"),
+        {"id":"lang","name":"Language","kind":"download","url":format!("https://{}/lang.txt", lang.addr),
          "sha256":lang_pin,"target":"lang.txt"},
         {"id":"tool","name":"Tool","kind":"build","url":url,"sha256":pin,
          "commands":[["rustc","main.rs","-o","tool.exe"]],"output":"tool.exe","target":"tool.exe"},
@@ -114,6 +120,12 @@ fn exercise(paired: bool) -> Result<()> {
         project.join("hooks.js"),
         "function afterInstall(ctx) { return !ctx.variables.cancel; }",
     )?;
+    let leaf_file = temp.path().join("server.der");
+    fs::write(&leaf_file, cert.der())?;
+    for id in ["lang", "tool", "conflict"] {
+        run(cli("tls", &project).args([id, "--server"]).arg(&leaf_file))?;
+    }
+    fs::remove_file(leaf_file)?;
     let mut cmd = cli("build", &project);
     if paired {
         cmd.arg("--both");
@@ -145,31 +157,6 @@ fn exercise(paired: bool) -> Result<()> {
     } else {
         None
     };
-    let server = thread::spawn(move || -> Result<()> {
-        loop {
-            let (mut connection, _) = http.accept()?;
-            let mut lines = BufReader::new(&connection).lines();
-            let Some(request) = lines.next().transpose()? else {
-                return Ok(());
-            };
-            for line in lines {
-                if line?.is_empty() {
-                    break;
-                }
-            }
-            let body = if request.starts_with("GET /lang.txt ") {
-                LANGUAGE.as_bytes()
-            } else {
-                &source
-            };
-            write!(
-                connection,
-                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
-                body.len()
-            )?;
-            connection.write_all(body)?;
-        }
-    });
     let install = |package: &Path| {
         let mut cmd = cli("install", package);
         cmd.args(["--silent", "--allow-build", "--dir"]).arg(&dir);
@@ -208,8 +195,7 @@ fn exercise(paired: bool) -> Result<()> {
     check_cleanup()?;
     run(&mut cli("prefetch", setup))?;
     assert!(cached.iter().all(|file| file.is_file()));
-    drop(TcpStream::connect(address)?);
-    server.join().expect("loopback server crashed")?;
+    drop((lang, tool));
     fs::remove_file(dir.join("tool.exe"))?;
     fs::remove_file(dir.join("lang.txt"))?;
     run(install(offline).args(["--offline", "--mode", "reinstall"]))?;

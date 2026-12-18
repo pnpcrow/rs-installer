@@ -728,7 +728,8 @@ mod desktop {
                     busy = false;
                     if data["action"] == "install"
                         && data["ok"] == true
-                        && data["data"]["desktop_shortcut"].is_object()
+                        && (data["data"]["desktop_shortcut"].is_object()
+                            || data["data"]["restart_app"] == true)
                     {
                         completed = Some(data["data"].clone());
                     } else if data["action"] == "finish" && data["ok"] == true {
@@ -807,23 +808,37 @@ mod desktop {
                             });
                         }
                         "finish" if !studio => {
-                            let (Some(result), Some(checked)) =
-                                (completed.clone(), msg["desktopShortcut"].as_bool())
+                            let desktop = msg["desktopShortcut"].as_bool();
+                            let restart = msg["restartApp"].as_bool();
+                            let Some(result) = completed
+                                .as_ref()
+                                .filter(|r| {
+                                    desktop.is_some() == r["desktop_shortcut"].is_object()
+                                        && restart.is_some() == (r["restart_app"] == true)
+                                })
+                                .cloned()
                             else {
                                 reply(&response(
                                     &action,
-                                    Err(anyhow::anyhow!("No pending desktop option")),
+                                    Err(anyhow::anyhow!("Invalid or expired Finish options")),
                                 ));
                                 return;
                             };
-                            let db = wizard.as_ref().unwrap().bundle.msi.clone();
+                            let w = wizard.as_ref().unwrap();
+                            let db = w.bundle.msi.clone();
+                            let args = w.project().autoupdate.args.clone();
+                            let restart = restart.unwrap_or(false);
                             let send = worker.clone();
                             busy = true;
                             thread::spawn(move || {
                                 let res = if let Some(db) = db.filter(|db| !db.managed) {
-                                    native_msi::finish_desktop(&db, &result, checked)
+                                    native_msi::finish_wizard(&db, &result, desktop, restart)
                                 } else {
-                                    engine::finish_desktop(&result, checked)
+                                    engine::finish_wizard(
+                                        &result,
+                                        desktop,
+                                        restart.then_some(&args),
+                                    )
                                 };
                                 let _ = send.send_event(Message::Response(response(
                                     &action,

@@ -154,7 +154,7 @@ struct Installed {
 }
 
 impl Installed {
-    fn load(dir: &Path, old: &Receipt) -> Result<Self> {
+    fn load(dir: &Path, old: &Receipt, strict: bool) -> Result<Self> {
         let mut result = Self::default();
         let settings = settings::paths(&old.project);
         #[cfg(windows)]
@@ -181,10 +181,15 @@ impl Installed {
                 }
                 result.locks.push(crate::locked::lock(&path, false)?);
             }
-            ensure!(
-                digest(&path)? == *expected,
-                "Installed executable changed: {name}"
-            );
+            if digest(&path)? != *expected {
+                // Ordinary repair preserves modified files and reinstall can
+                // replace them. Never target a modified executable for shutdown.
+                ensure!(
+                    !strict && app_process::running(std::slice::from_ref(&path))?.is_empty(),
+                    "Installed executable changed: {name}. Close it manually."
+                );
+                continue;
+            }
             result.paths.push(path);
         }
         Ok(result)
@@ -193,7 +198,7 @@ impl Installed {
 
 pub(super) fn plan(p: &Project, dir: &Path, old: &Receipt) -> Result<Value> {
     app_process::check_session()?;
-    let installed = Installed::load(dir, old)?;
+    let installed = Installed::load(dir, old, true)?;
     let running = app_process::running(&installed.paths)?;
     // A single executable may be determined only after extraction (e.g. OTA).
     Ok(
@@ -203,7 +208,7 @@ pub(super) fn plan(p: &Project, dir: &Path, old: &Receipt) -> Result<Value> {
     )
 }
 
-fn check_image(path: &Path) -> Result<()> {
+pub(crate) fn check_image(path: &Path) -> Result<()> {
     let mut f = File::open(path)?;
     let mut header = [0; 64];
     f.read_exact(&mut header)?;
@@ -222,34 +227,34 @@ fn check_image(path: &Path) -> Result<()> {
 pub(super) struct Restart {
     name: String,
     hash: String,
-    closed: Vec<u32>,
 }
 
 pub(super) struct Closed {
     installed: Installed,
-    restart: Restart,
+    pids: Vec<u32>,
 }
 
 impl Closed {
     // A watchdog could have started the old program while preferences were
     // being migrated. Release file locks only when ready for replacement.
-    pub(super) fn verify(self) -> Result<Restart> {
+    pub(super) fn verify(self) -> Result<Vec<u32>> {
         ensure!(
-            app_process::running(&self.installed.paths)?.is_empty(),
-            "The app restarted during the update. Close it and try again."
+            self.installed.paths.is_empty()
+                || app_process::running(&self.installed.paths)?.is_empty(),
+            "The app restarted during installation. Close it and try again."
         );
-        Ok(self.restart)
+        Ok(self.pids)
     }
 }
 
-pub(super) fn shutdown(
+pub(super) fn prepare_auto(
     p: &Project,
     dir: &Path,
     old: &Receipt,
     stage: &Path,
     files: &BTreeMap<String, String>,
     outputs: &BTreeMap<String, Vec<String>>,
-) -> Result<Closed> {
+) -> Result<Restart> {
     let name = entry(p, outputs)?;
     let hash = files
         .get(name)
@@ -279,21 +284,51 @@ pub(super) fn shutdown(
             ensure!(digest(&path)? == **expected, "Modified file: {file}");
         }
     }
-    let installed = Installed::load(dir, old)?;
-    let auto = &p.autoupdate;
-    let closed = app_process::shutdown(&installed.paths, auto.timeout_secs, auto.force_close)?;
-    Ok(Closed {
-        installed,
-        restart: Restart {
-            name: name.to_owned(),
-            hash,
-            closed,
-        },
+    Ok(Restart {
+        name: name.to_owned(),
+        hash,
     })
 }
 
+pub(super) fn shutdown(p: &Project, dir: &Path, old: &Receipt, strict: bool) -> Result<Closed> {
+    let installed = Installed::load(dir, old, strict)?;
+    let auto = &p.autoupdate;
+    let pids = if installed.paths.is_empty() {
+        Vec::new()
+    } else {
+        app_process::shutdown(&installed.paths, auto.timeout_secs, auto.force_close)?
+    };
+    Ok(Closed { installed, pids })
+}
+
 impl Restart {
-    pub(super) fn launch(self, dir: &Path, args: &[String]) -> Result<Value> {
+    // An interactive installation can still succeed when the selected modules
+    // have no unambiguous launcher. Never infer one from a process name or PID.
+    pub(super) fn candidate(
+        p: &Project,
+        outputs: &BTreeMap<String, Vec<String>>,
+    ) -> Option<String> {
+        entry(p, outputs).ok().map(str::to_owned)
+    }
+
+    pub(super) fn offer(dir: &Path, name: &str, files: &BTreeMap<String, String>) -> Option<Value> {
+        let expected = files.get(name)?;
+        let path = under(dir, name).ok()?;
+        check_image(&path).ok()?;
+        if digest(&path).ok()? != *expected {
+            return None;
+        }
+        Some(
+            json!({"path":name, "sha256":expected, "receipt_sha256":digest(&dir.join(RECEIPT)).ok()?}),
+        )
+    }
+
+    pub(super) fn launch(self, dir: &Path, args: &[String], closed: Vec<u32>) -> Result<Value> {
+        let pid = self.spawn(dir, args, false)?;
+        Ok(json!({"executable":self.name,"closed_pids":closed,"restarted":true,"pid":pid}))
+    }
+
+    fn spawn(&self, dir: &Path, args: &[String], skip_running: bool) -> Result<Option<u32>> {
         let exe = under(dir, &self.name)?;
         let cwd = exe.parent().context("missing app folder")?;
         #[cfg(windows)]
@@ -301,6 +336,9 @@ impl Restart {
         #[cfg(windows)]
         let _locked = crate::locked::lock(&exe, false)?;
         ensure!(digest(&exe)? == self.hash, "Restart executable changed");
+        if skip_running && !app_process::running(std::slice::from_ref(&exe))?.is_empty() {
+            return Ok(None);
+        }
         let child = Command::new(&exe)
             .current_dir(cwd)
             .args(args)
@@ -312,8 +350,18 @@ impl Restart {
         // Do not wait for a desktop application to exit.
         let pid = child.id();
         drop(child);
-        Ok(json!({"executable":self.name,"closed_pids":self.closed,"restarted":true,"pid":pid}))
+        Ok(Some(pid))
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn launch_installed(dir: &Path, name: &str, hash: &str, args: &[String]) -> Result<()> {
+    app_process::check_session()?;
+    let target = Restart {
+        name: name.to_owned(),
+        hash: hash.to_owned(),
+    };
+    target.spawn(dir, args, true).map(|_| ())
 }
 
 #[cfg(test)]

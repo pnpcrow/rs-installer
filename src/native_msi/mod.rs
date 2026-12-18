@@ -1,12 +1,16 @@
 //! x64 Windows Installer packages with a shared, signed interactive wizard.
 mod bridge;
 mod desktop;
+#[cfg(windows)]
+mod restart;
 mod runtime;
 mod state;
 mod tables;
 
 pub use bridge::{apply, open, run, unwrap_exe};
 pub use desktop::finish_desktop;
+#[cfg(windows)]
+pub use restart::finish_wizard;
 pub use runtime::run as run_legacy;
 pub use runtime::{Verified, is_msi, read, run_driver};
 pub use state::detect;

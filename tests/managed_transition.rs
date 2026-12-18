@@ -198,6 +198,16 @@ fn standalone_to_managed_autoupdate_and_registration_failure() -> Result<()> {
     assert!(absent(&key) && fs::read_dir(&maintenance)?.count() == 0);
     assert_eq!(run(&mut cli(root, "plan", exe))?["action"], "repair");
 
+    // A regular MSI reinstall must also stop an active app. Only the
+    // automatic update above should have launched the new executable.
+    let mut active = Held(Command::new(dir.join("app.exe")).arg("--hold").spawn()?);
+    wait_for(&root.join(format!("{}.ready", active.0.id())))?;
+    let result = run(cli(root, "install", msi).args(["--silent", "--mode", "reinstall"]))?;
+    assert_eq!(result["action"], "reinstall");
+    assert!(result["autoupdate"].is_null());
+    assert!(active.0.try_wait()?.is_some());
+    assert_eq!(fs::read_to_string(&prefs)?, "personal|2.0.0");
+
     // Make this fixture's receipt stale. The engine stages an update, but
     // Windows Installer already owns 2.0.0 and must reject that operation.
     // Restore the real receipt before assertions and before product cleanup.
@@ -226,5 +236,13 @@ fn standalone_to_managed_autoupdate_and_registration_failure() -> Result<()> {
     assert!(absent(&key) && !receipt.exists() && !dir.join("app.exe").exists());
     assert_eq!(product_state(code), INSTALLSTATE_UNKNOWN);
     assert_eq!(fs::read_to_string(&prefs)?, "personal|2.0.0");
+    let mut launches = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "launch") {
+            launches.push(path);
+        }
+    }
+    assert_eq!(launches, [launched]);
     Ok(())
 }

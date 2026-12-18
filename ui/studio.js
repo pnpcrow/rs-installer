@@ -205,7 +205,7 @@ function resetWizard(previewTag) {
   wiz = { step:0, directory:path, probe:null, checking:null, multilingual,
     showLanguage:multilingual && project.localization.show_selector!==false && !explicit,
     manualLanguage:!!explicit,
-    percent:0, events:[], error:'', done:false, running:false, desktopShortcut:null, finishing:false };
+    percent:0, events:[], error:'', done:false, running:false, desktopShortcut:null, restartApp:null, finishing:false };
   useWizardLanguage(tag||project.wizard_language);
   setDetection(host.mode==='wizard'?host.detection:null);
 }
@@ -438,7 +438,9 @@ function wizard(index) {
   const last = index === steps.length-1;
   const finish = step.kind==='finish' || wiz.done;
   const shortcut = finish && (host.mode==='studio' && !preview ? previewShortcut() : wiz.desktopShortcut);
-  const shortcutFailed=shortcut && wiz.error;
+  const restart = finish && wiz.restartApp!==null;
+  const finishFailed = finish && wiz.error;
+  const skip = t(restart?'skipFinish':'skipShortcut');
   const installing = step.kind==='install';
   const layout = Object.hasOwn(layouts,theme.layout) ? theme.layout : 'sidebar';
   const poster=layout==='poster';
@@ -447,7 +449,7 @@ function wizard(index) {
   const guide=art==='ferris';
   const rustPalette=theme.accent.toUpperCase()===palette.accent && theme.sidebar.toUpperCase()===palette.sidebar;
   const committing=steps[index+1]?.kind==='install';
-  const next = shortcutFailed ? t('retry') : committing && wiz.detection ? t(wiz.mode)
+  const next = finishFailed ? t('retry') : committing && wiz.detection ? t(wiz.mode)
     : step.next || t(finish?'done':committing?'setup':last?'close':'next');
   const disabled = wiz.finishing || (step.kind==='license' && !wiz.acceptLicense)
     || (step.kind==='maintenance' && wiz.mode==='rollback' && !wiz.acceptRollback)
@@ -479,14 +481,17 @@ function wizard(index) {
           ${!fixedBody&&step.kind!=='license'&&step.body?`<p>${h(insertVariables(step.body))}</p>`:''}
           ${wizardContents(step)}
           ${wiz.error?`<div class="wizard-error" role="alert">${h(wiz.error)}</div>`:''}
-          ${shortcutFailed?button('skip-shortcut','',t('skipShortcut'),t('skipShortcut'),'secondary'):''}
+          ${finishFailed?button(restart?'skip-finish':'skip-shortcut','',skip,skip,'secondary skip-finish'):''}
         </div>
         ${guide && layout!=='sidebar'?ferris():''}
       </section>
       <footer>
         ${progressDivider(index,step.kind)}
         ${!finish ? button('cancel','',t(preview?'exit':'cancel')) : ''}
-        ${shortcut?check('desktop-shortcut',`<span title="${h(shortcut.name)}">${th('desktopShortcut')}</span>`,shortcut.checked!==false,wiz.finishing):''}
+        ${shortcut||restart?`<div class="finish-options">
+          ${shortcut?check('desktop-shortcut',`<span title="${h(shortcut.name)}">${th('desktopShortcut')}</span>`,shortcut.checked!==false,wiz.finishing):''}
+          ${restart?check('restart-app',th('restartApp'),wiz.restartApp,wiz.finishing):''}
+        </div>`:''}
         <div class="spacer"></div>
         ${!finish && index>0 && (!installing || wiz.error) ? button('previous','left',t('previous')) : ''}
         ${installing && wiz.error?button('retry','refresh',t('retry'),t('retry'),'primary'):
@@ -660,10 +665,13 @@ function startInstall() {
       acceptLicense:wiz.acceptLicense,allowBuild:wiz.allowBuild,mode:wiz.mode,accept_rollback:wiz.acceptRollback});
   }
 }
-function finishInstall(shortcut) {
+function finishInstall(shortcut,restart) {
   wiz.running=false;
   wiz.done=true;
   wiz.desktopShortcut=shortcut;
+  // Only the native installer knows it closed a running app. Null means
+  // unavailable and false means the user explicitly opted out.
+  wiz.restartApp=host.mode==='wizard' && restart===true ? true : null;
   wiz.percent=100;
   goTo(Math.min(wiz.step+1,wiz.steps.length-1));
 }
@@ -686,6 +694,7 @@ function wizardAction(key, arg, el) {
       $('#wizard-language').focus({preventScroll:true});
       break;
     }
+    case 'skip-finish':
     case 'skip-shortcut':
     case 'window-close':return closeWindow();
     case 'window-minimize':case 'window-maximize':
@@ -717,6 +726,9 @@ function wizardAction(key, arg, el) {
     case 'desktop-shortcut':
       if(wiz.done && wiz.desktopShortcut && !wiz.finishing) wiz.desktopShortcut.checked=el.checked;
       break;
+    case 'restart-app':
+      if(wiz.done && wiz.restartApp!==null && !wiz.finishing) wiz.restartApp=el.checked;
+      break;
     case 'module': {
       if(wiz.mode==='repair') return;
       const id=project.modules[arg].id;
@@ -735,7 +747,7 @@ function wizardAction(key, arg, el) {
       if(wiz.probe && (!wiz.probe.result || applyDirectory())) return;
       if(termsChanged()) return;
       const next=wiz.steps[wiz.step+1];
-      if (!next || wiz.done) closeWindow(true);
+      if (!next || wiz.done) closeWindow({retry:true});
       else if (next.kind==='install') startInstall();
       else goTo(wiz.step+1);
       break;
@@ -1121,7 +1133,7 @@ function autoUpdateSettings() {
     <div class="row">${icon('install',20)}<h2>${projectSections.autoupdate}</h2><div class="spacer"></div>
       ${buildBoth||!isMsi()?'<code>setup.exe --autoupdate</code>':''}
       ${includesMsi()?'<code>rsi install setup.msi --autoupdate</code>':''}</div>
-    ${info('설치 마법사를 건너뜁니다. 현재 사용자 세션에서 설치 기록으로 확인된 앱 프로세스에 종료를 요청하고, 업데이트 후 지정한 앱을 다시 실행합니다.')}
+    ${info('자동 업데이트는 설치 마법사를 건너뛰고 업데이트 후 앱을 다시 실행합니다. 설치 마법사에서 업데이트·복구·재설치·다운그레이드할 때도 아래 종료 대기 시간과 실행 설정을 사용합니다. 설치 중 앱을 종료했다면 마지막 화면에서 다시 시작할 수 있습니다.')}
     ${field('autoupdate.executable','다시 실행할 EXE · 설치 폴더 기준 상대 경로','text',restartHint())}
     <small>비워 두면 시작 메뉴, 바탕 화면 순서로 EXE 바로 가기를 찾습니다. 바로 가기가 없으면 설치된 EXE가 하나일 때만 자동 선택합니다.</small>
     <div class="cols">
@@ -1133,7 +1145,7 @@ function autoUpdateSettings() {
       ${field('autoupdate.timeout_secs','정상 종료 대기 시간 (초) · 1~120','number','',{min:1,max:120,required:true})}
       ${field('autoupdate.force_close','대기 시간 초과 시 앱 강제 종료','bool')}
     </div>
-    ${info('강제 종료하면 저장하지 않은 작업이 사라질 수 있습니다. 선택하지 않으면 앱이 제시간에 종료되지 않을 때 업데이트를 중단합니다.',true)}
+    ${info('강제 종료하면 저장하지 않은 작업이 사라질 수 있습니다. 선택하지 않으면 앱이 제시간에 종료되지 않을 때 설치를 중단합니다.',true)}
   </section>`;
 }
 function serviceRow(p,service) {
@@ -1694,21 +1706,25 @@ function confirmDiscard(callback) {
   if(history[position]===saved && !$('input:invalid')) callback();
   else ask('변경 사항 버리기','<p>저장하지 않은 변경 사항이 사라집니다.</p>','버리기',callback);
 }
-function closeWindow(confirmShortcut=false) {
+function closeWindow({native=false,retry=false}={}) {
   if (preview) {
     preview=false;
     resetWizard();
     render();
-  } else if(host.mode==='studio') confirmDiscard(()=>send('quit'));
+    // A native close request targets Studio itself, even during F5 preview.
+    if(!native) return;
+  }
+  if(host.mode==='studio') confirmDiscard(()=>send('quit'));
   else if(wiz.running) ask(t('stop'),`<p>${th('stopQuestion')}</p>`,t('stop'),()=>send('cancel'));
-  else if(wiz.done && wiz.desktopShortcut) {
+  else if(wiz.done && (wiz.desktopShortcut || wiz.restartApp!==null)) {
     if(wiz.finishing) return;
-    // After a shortcut error only an explicit Retry may write again.
-    if(wiz.error && !confirmShortcut) return send('quit');
+    // After an error only an explicit Retry may perform finish actions again.
+    if(wiz.error && !retry) return send('quit');
     wiz.finishing=true;
     wiz.error='';
     refreshWizard();
-    send('finish',{desktopShortcut:wiz.desktopShortcut.checked!==false});
+    send('finish',{desktopShortcut:wiz.desktopShortcut?wiz.desktopShortcut.checked!==false:undefined,
+      restartApp:wiz.restartApp??undefined});
   } else send('quit');
 }
 
@@ -2235,7 +2251,7 @@ window.receive = data => {
       toggle.setAttribute('aria-label',label);
     }
   } else if(data.type==='close') {
-    closeWindow();
+    closeWindow({native:true});
   } else if(data.type==='progress') {
     if(host.mode==='studio') return log(data.message);
     if(!wiz.running) return;
@@ -2245,7 +2261,7 @@ window.receive = data => {
     updateProgress();
   } else if(data.type==='result') {
     if(data.action==='install') {
-      if(data.ok) finishInstall(data.data?.desktop_shortcut);
+      if(data.ok) finishInstall(data.data?.desktop_shortcut,data.data?.restart_app);
       else {
         wiz.running=false;
         wiz.error=data.message||t('error');
@@ -2254,10 +2270,10 @@ window.receive = data => {
     } else if(data.action==='finish' && host.mode==='wizard' && wiz.finishing) {
       if(data.ok) return send('quit');
       wiz.finishing=false;
-      wiz.error=[t('shortcutFailed'),data.message].filter(Boolean).join('\n');
+      wiz.error=[t(wiz.restartApp!==null?'finishFailed':'shortcutFailed'),data.message].filter(Boolean).join('\n');
       refreshWizard();
-      $('[data-action=skip-shortcut]').scrollIntoView({block:'end'});
-      $('[data-action=desktop-shortcut]').focus({preventScroll:true});
+      $('.skip-finish').scrollIntoView({block:'end'});
+      $('.finish-options input').focus({preventScroll:true});
     } else if(data.action==='detect') {
       detectionResult(data);
     } else if(data.action==='lock-directory') {

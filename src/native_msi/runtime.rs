@@ -358,6 +358,8 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
     crate::engine::translate_warning(p, &language, &mut detected);
     let mut maintenance = bundle.maintenance;
     let mut legacy_links = Vec::new();
+    #[cfg(windows)]
+    let mut launchers = Vec::new();
     if let Some(previous) = &installed {
         // Windows Installer 5 retains the original signed database in its cache.
         // Do not hold a file lock there while msiexec removes the old product.
@@ -382,6 +384,10 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
                     && previous.version != p.app.version
                 {
                     legacy_links = desktop::legacy_links(&cached, previous);
+                }
+                #[cfg(windows)]
+                if let Some(dir) = &previous.directory {
+                    launchers = super::restart::targets(&cached, dir);
                 }
             }
             if detected.action == Repair {
@@ -581,6 +587,12 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
             command.arg(format!("REMOVE={}", remove.join(",")));
         }
     }
+    // A managed MSI comes here only for registration. The shared engine
+    // already owns its shutdown and its post-install restart decision.
+    #[cfg(windows)]
+    let closed = !bundle.managed
+        && matches!(op, Update | Rollback | Repair | Reinstall)
+        && super::restart::shutdown(&launchers)?;
     let status = command
         .status()?
         .code()
@@ -606,6 +618,14 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
         && let Some(prompt) = desktop.prompt(bundle, &modules, &directory)
     {
         result["desktop_shortcut"] = prompt;
+    }
+    #[cfg(windows)]
+    if status == 0
+        && opts.defer_desktop
+        && closed
+        && super::restart::target(bundle, &modules, &directory).is_some()
+    {
+        result["restart_app"] = json!(true);
     }
     Ok(result)
 }

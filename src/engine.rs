@@ -16,7 +16,9 @@ mod desktop_choice;
 mod maintenance;
 mod settings;
 #[cfg(windows)]
-pub use desktop_choice::finish_desktop;
+pub(crate) use autoupdate::{check_image, launch_installed};
+#[cfg(windows)]
+pub use desktop_choice::finish_wizard;
 #[cfg(windows)]
 pub(crate) use maintenance::fixed_directory;
 pub use maintenance::{Detection, Operation, detect_exe, detection, directory, select_operation};
@@ -33,7 +35,7 @@ type Register<'a> = dyn FnMut(Operation, &Options) -> Result<Value> + 'a;
 
 #[derive(Default, Clone, clap::Args)]
 pub struct Options {
-    /// The interactive wizard collects the desktop choice after installation.
+    /// The interactive wizard collects shortcut and restart choices at Finish.
     #[arg(skip)]
     pub defer_desktop: bool,
     /// Use an embedded wizard language (e.g. en, ko or fr-CA) without a language prompt
@@ -600,10 +602,10 @@ fn run_inner(
     let mut files = BTreeMap::new();
     let mut outputs = BTreeMap::new();
     let mut migrated = BTreeMap::new();
-    let mut closed = None;
-    if uninstall {
+    let mut hooks = if uninstall {
         let mut hooks = Hooks::new(&bundle.source.script)?;
         apply_events(hooks.call(Hook::BeforeUninstall, &ctx)?, None, 5, report)?;
+        None
     } else if needs_files {
         let mut hooks = Hooks::new(&bundle.source.script)?;
         apply_events(
@@ -648,28 +650,46 @@ fn run_inner(
             files.insert(rel.to_str().unwrap().replace('\\', "/"), digest(path)?);
             Ok(())
         })?;
+        Some(hooks)
+    } else {
+        None
+    };
+    let mut auto_target = None;
+    let mut restart_name = None;
+    let mut closed = None;
+    if !uninstall && let Some(old) = &previous {
+        if opts.autoupdate {
+            auto_target = Some(autoupdate::prepare_auto(
+                &p,
+                &dir,
+                old,
+                stage.path(),
+                &files,
+                &outputs,
+            )?);
+        } else if opts.defer_desktop {
+            // Repair only stages missing modules, and may skip staging entirely.
+            // Resolve the target before desktop choices alter authored shortcuts.
+            restart_name =
+                autoupdate::Restart::candidate(&p, if repair { &old.outputs } else { &outputs });
+        }
+        if cfg!(windows) {
+            // An app can save settings in response to WM_CLOSE. Close it after
+            // staging, but before migration, even for non-automatic maintenance.
+            report(86, localization::text(&p, &lang, "closingApp"))?;
+            closed = Some(autoupdate::shutdown(&p, &dir, old, opts.autoupdate)?);
+        }
+    }
+    if let Some(hooks) = &mut hooks {
         if op == Operation::Update {
             let old = previous.as_ref().context("missing previous version")?;
-            if opts.autoupdate {
-                report(86, localization::text(&p, &lang, "closingApp"))?;
-                // An app may save settings in response to WM_CLOSE. Migrate
-                // those final values only after the old processes have exited.
-                closed = Some(autoupdate::shutdown(
-                    &p,
-                    &dir,
-                    old,
-                    stage.path(),
-                    &files,
-                    &outputs,
-                )?);
-            }
             migrated = settings::Migration {
                 old,
                 directory: &dir,
                 stage: stage.path(),
                 files: &files,
             }
-            .run(&mut hooks, &ctx, &bundle.source.project, report)?;
+            .run(hooks, &ctx, &bundle.source.project, report)?;
         }
         if !repair {
             if opts.defer_desktop || preference.is_some() {
@@ -718,7 +738,10 @@ fn run_inner(
         files.keys().map(|n| settings::key(n)).collect();
     let mut repaired = Vec::new();
     let mut refreshed = BTreeMap::new();
-    let restart = closed.map(autoupdate::Closed::verify).transpose()?;
+    let closed_pids = closed
+        .map(autoupdate::Closed::verify)
+        .transpose()?
+        .unwrap_or_default();
     if let Some(old) = &previous {
         for (name, old_hash) in &old.files {
             let path = under(&dir, name)?;
@@ -826,6 +849,18 @@ fn run_inner(
     } else {
         None
     };
+    let restart = if !closed_pids.is_empty()
+        && let Some(name) = restart_name
+    {
+        let installed = if repair {
+            &previous.as_ref().context("missing receipt")?.files
+        } else {
+            &files
+        };
+        autoupdate::Restart::offer(&dir, &name, installed)
+    } else {
+        None
+    };
     report(94, localization::text(&p, &lang, "applyingSettings"))?;
     let current = if repair {
         &previous.as_ref().context("missing receipt")?.project
@@ -895,8 +930,8 @@ fn run_inner(
             let _ = fs::remove_dir(&dir);
         }
     }
-    let auto = restart
-        .map(|job| job.launch(&dir, &p.autoupdate.args))
+    let auto = auto_target
+        .map(|job| job.launch(&dir, &p.autoupdate.args, closed_pids))
         .transpose()
         .context(
             "업데이트는 완료했지만 앱을 다시 실행하지 못했습니다. Update committed, restart failed",
@@ -911,6 +946,10 @@ fn run_inner(
     }
     if let Some(offer) = offer {
         result["desktop_shortcut"] = offer;
+    }
+    if let Some(target) = restart {
+        result["restart_app"] = json!(true);
+        result["restart_target"] = target;
     }
     Ok(result)
 }

@@ -1,4 +1,4 @@
-//! Exercise signed setup.exe --autoupdate against disposable fixtures only.
+//! Exercise signed setup.exe maintenance against disposable fixtures only.
 #![cfg(windows)]
 
 use anyhow::{Context, Result, ensure};
@@ -245,6 +245,96 @@ fn wait_for_updater(pid: u32) -> Result<()> {
         );
     }
     ensure!(code == 0, "updater with closed pipes exited with {code}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "builds and runs signed Windows installers with disposable app processes"]
+fn signed_maintenance_closes_running_apps_without_relaunching() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let scratch = temp.path();
+    let root = scratch.join("project");
+    let dir = scratch.join("설치 위치");
+    let events = scratch.join("events");
+    let outside = scratch.join("unrelated");
+    for path in [&root, &events, &outside] {
+        fs::create_dir(path)?;
+    }
+    let id = format!("rsi.maintenance.{}", uuid::Uuid::new_v4().simple());
+    run(
+        author(&root, "init").args(["--id", &id, "--name", &id]),
+        true,
+    )?;
+    let old = compile(scratch, &events, "v1")?;
+    let new = compile(scratch, &events, "v2")?;
+    let first = build(&root, &old, "1.0.0", true, "", &scratch.join("first"))?;
+    let gentle = build(&root, &new, "1.1.0", false, "", &scratch.join("gentle"))?;
+    let next = build(&root, &new, "1.1.0", true, "", &scratch.join("next"))?;
+    let install = |setup: &Path| {
+        let mut cmd = command(setup, scratch);
+        cmd.args(["install", "--silent", "--dir"]).arg(&dir);
+        cmd
+    };
+    assert_eq!(run(&mut install(&first), true)?["action"], "install");
+    let app = dir.join("app.exe");
+    let helper = dir.join("bin/helper.exe");
+    let prefs = dir.join("prefs.ini");
+    let version = dir.join("version.txt");
+    fs::write(&prefs, "personal")?;
+    fs::copy(&old, outside.join("app.exe"))?;
+    let mut unrelated = hold(&outside.join("app.exe"), &events)?;
+
+    for (mode, setup, expected) in [
+        ("update", &next, "1.1.0"),
+        ("repair", &next, "1.1.0"),
+        ("reinstall", &next, "1.1.0"),
+        ("rollback", &first, "1.0.0"),
+    ] {
+        let mut main = hold(&app, &events)?;
+        let mut worker = hold(&helper, &events)?;
+        let mut cmd = install(setup);
+        cmd.args(["--mode", mode]);
+        match mode {
+            "update" => {
+                run(
+                    command(setup, scratch).args(["plan", "--dir"]).arg(&dir),
+                    true,
+                )?;
+                ensure!(main.alive()? && worker.alive()?, "plan closed the app");
+                // Headless instances do not handle WM_CLOSE. A package that
+                // disallows force-close must leave the old installation intact.
+                run(&mut install(&gentle), false)?;
+                ensure!(main.alive()? && worker.alive()?);
+                assert_eq!(fs::read_to_string(&version)?, "1.0.0");
+            }
+            "repair" => fs::remove_file(&version)?,
+            "rollback" => {
+                run(&mut cmd, false)?;
+                ensure!(main.alive()? && worker.alive()?, "closed before consent");
+                cmd.arg("--accept-rollback");
+            }
+            _ => {}
+        }
+        let result = run(&mut cmd, true).context(mode)?;
+        assert_eq!(result["action"], mode);
+        assert!(result["autoupdate"].is_null());
+        ensure!(
+            !main.alive()? && !worker.alive()?,
+            "still running after {mode}"
+        );
+        ensure!(unrelated.alive()?, "{mode} stopped another installation");
+        assert_eq!(fs::read_to_string(&version)?, expected);
+        assert_eq!(fs::read_to_string(&prefs)?, "personal");
+        ensure!(launches(&events)?.is_empty(), "{mode} relaunched the app");
+    }
+    ensure!(unrelated.alive()?);
+    run(
+        command(&first, scratch)
+            .args(["uninstall", "--silent", "--dir"])
+            .arg(&dir),
+        true,
+    )?;
+    ensure!(launches(&events)?.is_empty());
     Ok(())
 }
 

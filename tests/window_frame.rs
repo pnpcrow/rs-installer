@@ -136,6 +136,16 @@ impl Wizard {
         desktop: &mut Desktop,
         start_maximized: bool,
     ) -> Result<Self> {
+        Self::launch_with_args(installer, root, desktop, start_maximized, "")
+    }
+
+    fn launch_with_args(
+        installer: &Path,
+        root: &Path,
+        desktop: &mut Desktop,
+        start_maximized: bool,
+        args: &str,
+    ) -> Result<Self> {
         let mut vars: Vec<_> = env::vars_os()
             .filter(|(key, _)| {
                 !["TEMP", "TMP", "LOCALAPPDATA"]
@@ -199,7 +209,7 @@ impl Wizard {
         } else {
             (
                 installer.to_owned(),
-                wide(format!("\"{}\"", installer.display())),
+                wide(format!("\"{}\" {args}", installer.display())),
             )
         };
         // SAFETY: explicitly named private desktop, mutable command line, and
@@ -349,9 +359,16 @@ impl Wizard {
         // SAFETY: single close request to this live process's verified window.
         unsafe {
             ensure!(PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0);
+        }
+        self.wait_for_exit(10_000)
+    }
+
+    fn wait_for_exit(&self, timeout: u32) -> Result<()> {
+        // SAFETY: the handle belongs to this live guard for the entire wait.
+        unsafe {
             ensure!(
-                WaitForSingleObject(self.0.hProcess, 10_000) == WAIT_OBJECT_0,
-                "WM_CLOSE timeout"
+                WaitForSingleObject(self.0.hProcess, timeout) == WAIT_OBJECT_0,
+                "Timed out waiting for process to exit"
             );
             let mut status = 1;
             ensure!(
@@ -462,6 +479,44 @@ fn compare_pair(
     let msi_frame = observe(msi)?;
     assert_eq!(exe_frame, msi_frame);
     Ok(exe_frame)
+}
+
+#[test]
+#[ignore = "runs a private Studio installation on an isolated Windows desktop"]
+fn reinstall_closes_a_running_studio_window() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let name = format!("RsiStudioTest{}", uuid::Uuid::new_v4().simple());
+    author(root, "init", &["--id", &name, "--name", &name], "")?;
+    author(
+        root,
+        "apply",
+        &[],
+        &json!({
+            "register_uninstaller":false,
+            "autoupdate":{"executable":"rsi.exe", "force_close":false}
+        })
+        .to_string(),
+    )?;
+    std::fs::copy(env!("CARGO_BIN_EXE_rsi"), root.join("payload/rsi.exe"))?;
+    let build = author(root, "build", &[], "")?;
+    let setup = Path::new(build["output"].as_str().context("missing setup")?);
+    let mut desktop = Desktop::new()?;
+    let install = |desktop: &mut Desktop, args: &str| {
+        let command = format!("install --silent --log setup.jsonl {args}");
+        Wizard::launch_with_args(setup, root, desktop, false, &command)?
+            .wait_for_exit(60_000)
+            .with_context(|| std::fs::read_to_string(root.join("setup.jsonl")).unwrap_or_default())
+    };
+    install(&mut desktop, "--mode install")?;
+    let app = root.join("Programs").join(&name).join("rsi.exe");
+    assert!(app.is_file());
+    let studio = Wizard::launch(&app, root, &mut desktop, false)?;
+    studio.observe("RS Installer Studio")?;
+    install(&mut desktop, "--mode reinstall")?;
+    studio.wait_for_exit(1_000).context("Studio close")?;
+    assert!(app.is_file());
+    Ok(())
 }
 
 // Release smoke check, opt in by pointing RSI_STUDIO_DIST at the directory

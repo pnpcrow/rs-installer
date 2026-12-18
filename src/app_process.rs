@@ -1,4 +1,4 @@
-//! Per-user EXE updates. The caller verifies ownership and hashes of these paths.
+//! Interactive application maintenance. The caller verifies ownership and hashes of these paths.
 //! Never pass PIDs from a plan back in as authority to close applications.
 
 pub use platform::{check_session, running, shutdown};
@@ -57,7 +57,11 @@ mod platform {
                 WaitForSingleObject,
             },
         },
-        UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE},
+        UI::WindowsAndMessaging::{
+            EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW,
+            GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW,
+        },
     };
 
     /// Only used for newly acquired owned handles, never pseudo-handles.
@@ -315,16 +319,39 @@ mod platform {
         Ok(Targets::new(executables)?.scan()?.into_keys().collect())
     }
 
+    struct Pending {
+        handle: OwnedHandle,
+        found: Instant,
+        notified: bool,
+        forced: bool,
+    }
+
+    struct Requests<'a> {
+        pending: &'a BTreeMap<u32, Pending>,
+        sent: BTreeSet<u32>,
+        visible: bool,
+    }
+
     unsafe extern "system" fn close_window(window: HWND, data: LPARAM) -> i32 {
         // SAFETY: EnumWindows is synchronous. The borrowed table and handles
         // remain valid until enumeration completes, including for hidden windows.
-        let targets = unsafe { &*(data as *const Processes) };
+        let requests = unsafe { &mut *(data as *mut Requests<'_>) };
         let mut pid = 0;
         if unsafe { GetWindowThreadProcessId(window, &mut pid) } != 0
-            && targets.get(&pid).is_some_and(|p| alive(p).unwrap_or(false))
+            && let Some(p) = requests.pending.get(&pid)
+            && !p.notified
+            && !p.forced
+            // Toolkits such as Tao use a technically visible tool window for
+            // their event queue. Closing it would strand the app's quit event.
+            && unsafe { GetWindow(window, GW_OWNER) }.is_null()
+            && unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32
+                & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) == 0
+            && (unsafe { IsWindowVisible(window) } != 0) == requests.visible
+            && (requests.visible || p.found.elapsed() >= Duration::from_millis(500))
+            && alive(&p.handle).unwrap_or(false)
+            && unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } != 0
         {
-            // A window may disappear or ignore the request. Exit is verified separately.
-            unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
+            requests.sent.insert(pid);
         }
         1
     }
@@ -360,25 +387,52 @@ mod platform {
         loop {
             let mut fresh = targets.scan()?;
             fresh.retain(|pid, _| !pending.contains_key(pid));
-            if !fresh.is_empty() {
+            for (pid, handle) in fresh {
+                pending.insert(
+                    pid,
+                    Pending {
+                        handle,
+                        found: Instant::now(),
+                        notified: false,
+                        forced: false,
+                    },
+                );
+            }
+            // The process can appear in the snapshot before its first window.
+            // Retry delivery until successful, but never dismiss save prompts
+            // created in response to an earlier WM_CLOSE.
+            // Closing a toolkit's hidden message window alongside its main
+            // window can break the event loop that handles the close request.
+            // Give newly started apps a chance to show their main window.
+            for visible in [true, false] {
+                if !pending.values().any(|p| !p.notified && !p.forced) {
+                    break;
+                }
+                let mut requests = Requests {
+                    pending: &pending,
+                    sent: BTreeSet::new(),
+                    visible,
+                };
                 // SAFETY: the callback only borrows this table during EnumWindows.
-                if unsafe { EnumWindows(Some(close_window), ptr::from_ref(&fresh) as LPARAM) } == 0
+                if unsafe {
+                    EnumWindows(Some(close_window), ptr::from_mut(&mut requests) as LPARAM)
+                } == 0
                 {
                     return Err(io::Error::last_os_error().into());
                 }
-                let requested = Instant::now();
-                for (pid, handle) in fresh {
+                for pid in requests.sent {
                     targeted.insert(pid);
-                    pending.insert(pid, (handle, requested, false));
+                    pending.get_mut(&pid).unwrap().notified = true;
                 }
             }
             let mut exited = Vec::new();
-            for (&pid, (handle, requested, forced)) in &mut pending {
-                if !alive(handle)? {
+            for (&pid, p) in &mut pending {
+                if !alive(&p.handle)? {
                     exited.push(pid);
-                } else if force_close && !*forced && requested.elapsed() >= grace {
-                    force(pid, handle).with_context(|| format!("Cannot close PID {pid}"))?;
-                    *forced = true;
+                } else if force_close && !p.forced && p.found.elapsed() >= grace {
+                    force(pid, &p.handle).with_context(|| format!("Cannot close PID {pid}"))?;
+                    targeted.insert(pid);
+                    p.forced = true;
                 }
             }
             for pid in exited {
@@ -396,7 +450,9 @@ mod platform {
                 Duration::from_millis(250)
             };
             if start.elapsed() >= grace + extra {
-                bail!("Application still running or restarting. Close it before updating.");
+                bail!(
+                    "앱을 종료하고 다시 시도하세요. The application is still running or restarting. Close it and try again."
+                );
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -421,6 +477,10 @@ mod tests {
         let Some(ready) = env::var_os("RSI_TEST_APP_READY") else {
             return Ok(());
         };
+        if env::var_os("RSI_TEST_DELAY_WINDOW").is_some() {
+            fs::write(&ready, [])?;
+            thread::sleep(Duration::from_millis(600));
+        }
         // SAFETY: private, hidden, top-level static control on this thread.
         let hwnd = unsafe {
             CreateWindowExW(
@@ -466,7 +526,7 @@ mod tests {
     fn close_only_our_test_processes() -> Result<()> {
         check_session()?;
         let dir = tempfile::tempdir()?;
-        let spawn = |name: &str, stubborn: bool| -> Result<_> {
+        let spawn = |name: &str, stubborn: bool, delayed: bool| -> Result<_> {
             let folder = dir.path().join(name);
             let exe = folder.join("rsi-process-fixture.exe");
             let ready = folder.join("ready");
@@ -478,6 +538,9 @@ mod tests {
             if stubborn {
                 cmd.env("RSI_TEST_IGNORE_CLOSE", "1");
             }
+            if delayed {
+                cmd.env("RSI_TEST_DELAY_WINDOW", "1");
+            }
             let mut child = cmd.spawn()?;
             let start = Instant::now();
             while !ready.is_file() {
@@ -486,8 +549,8 @@ mod tests {
             }
             Ok(([exe], child))
         };
-        let (a, mut first) = spawn("테스트 앱", false)?;
-        let (b, mut second) = spawn("other", true)?;
+        let (a, mut first) = spawn("테스트 앱", false, false)?;
+        let (b, mut second) = spawn("other", true, false)?;
         assert_eq!(running(&a)?, [first.id()]);
         assert_eq!(shutdown(&a, 3, false)?, [first.id()]);
         assert!(first.wait()?.success());
@@ -498,6 +561,9 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_secs(1));
         assert!(!second.wait()?.success());
         assert!(running(&b)?.is_empty());
+        let (c, mut starting) = spawn("delayed", false, true)?;
+        assert_eq!(shutdown(&c, 3, false)?, [starting.id()]);
+        assert!(starting.wait()?.success());
         Ok(())
     }
 }

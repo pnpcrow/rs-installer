@@ -16,7 +16,8 @@ New-Item -ItemType Directory -Force -Path (Join-Path $guides 'docs') | Out-Null
 $files = @('README.md', 'docs\studio.png', 'docs\msi-service.png', 'docs\repair.png', 'docs\rollback.png', 'docs\settings.png', 'docs\autoupdate.png',
            'docs\welcome.png', 'docs\classic.png', 'docs\studio-poster.png', 'docs\studio-setup.png', 'docs\project-icon.png',
            'docs\controls-resizable.png', 'docs\controls-fixed.png', 'docs\grip.png', 'docs\grip-hover.png',
-           'docs\eula-studio.png', 'docs\eula.png', 'docs\eula-accepted.png', 'docs\languages.png', 'docs\translations.png', 'docs\progress.png')
+           'docs\eula-studio.png', 'docs\eula.png', 'docs\eula-accepted.png', 'docs\languages.png', 'docs\translations.png', 'docs\progress.png',
+           'docs\restart-app.png')
 $files += Get-ChildItem -LiteralPath (Join-Path $root 'docs') -Filter '*.md' -File |
     ForEach-Object { Join-Path 'docs' $_.Name }
 $destinations = $files | ForEach-Object { Join-Path $guides $_ }

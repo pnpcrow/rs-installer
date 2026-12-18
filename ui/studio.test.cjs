@@ -1388,6 +1388,7 @@ async function run(browser) {
   // The final choice is offered only after a successful install, and the
   // host receives a boolean, never a name, a destination or an EXE path.
   const desktop=btn('desktop-shortcut');
+  const restart=btn('restart-app');
   const shortcut={name:'RS Installer Studio',path:'rsi.exe',checked:true};
   const shortcutInstaller=structuredClone(studioSetup);
   shortcutInstaller.steps=shortcutInstaller.steps.filter(s=>['welcome','install','finish'].includes(s.kind));
@@ -1401,6 +1402,7 @@ async function run(browser) {
     assert.equal(await desktop.count(),0);
     await receive({type:'result',action:'install',ok:true,data:{desktop_shortcut:offer}});
     await assertProgress(project.steps.length,project.steps.length,100);
+    assert.equal(await restart.count(),0);
   };
   await page.setViewportSize({width:820,height:540});
   await completed(shortcut,studioSetup);
@@ -1482,6 +1484,77 @@ async function run(browser) {
     assert.equal(await finishCount(),before);
   }
 
+  // Only a successful maintenance operation that actually closed the app
+  // offers restart. Neither the app path nor launch arguments come from JS.
+  const maintained=async (project,detection,offer,restart_app,requested_mode=detection.action)=>{
+    await init('wizard',{project,detection,requested_mode});
+    if(requested_mode==='rollback') await click('agree-rollback');
+    await advance(1+project.steps.findIndex(s=>s.kind==='install'));
+    assert.equal((await last()).action,'install');
+    assert.equal((await last()).mode,requested_mode);
+    assert.equal(await restart.count(),0);
+    await receive({type:'result',action:'install',ok:true,data:{desktop_shortcut:offer,restart_app}});
+    await assertProgress(project.steps.length+1,project.steps.length+1,100);
+  };
+  await maintained(shortcutInstaller,same,null,false);
+  assert.equal(await restart.count(),0);
+  await click('next');
+  assert.deepEqual(await last(),{action:'quit'});
+  await maintained(shortcutInstaller,older,shortcut,true);
+  assert(await page.getByRole('checkbox',{name:'앱 다시 시작'}).isChecked());
+  assert(await desktop.isChecked());
+  await screenshot('restart-app');
+  await click('next');
+  assert.deepEqual(await last(),{action:'finish',desktopShortcut:true,restartApp:true});
+  assert(await restart.isDisabled() && await desktop.isDisabled() && await btn('next').isDisabled());
+  const sent=await finishCount();
+  await receive({type:'close'});
+  await page.keyboard.press('Escape');
+  assert.equal(await finishCount(),sent);
+  await finishReply(true);
+  assert.deepEqual(await last(),{action:'quit'});
+
+  await maintained(finishEn,same,{...shortcut,checked:false},true,'reinstall');
+  assert(await page.getByRole('checkbox',{name:'Restart app'}).isChecked());
+  assert(!await desktop.isChecked());
+  assert(await page.locator('.finish-options').evaluate(options=>{
+    const next=document.querySelector('[data-action=next]').getBoundingClientRect();
+    const labels=[...options.children].map(label=>label.getBoundingClientRect());
+    return labels.length===2 && labels[0].bottom<=labels[1].top && labels.every(rect=>
+      rect.top>=0 && rect.bottom<=innerHeight && rect.right<=next.left);
+  }));
+  await desktop.check();
+  await restart.uncheck();
+  await screenshot('restart-app-unchecked');
+  await receive({type:'close'});
+  assert.deepEqual(await last(),{action:'finish',desktopShortcut:true,restartApp:false});
+  await finishReply(true);
+
+  await maintained(finishEn,newer,null,true);
+  assert.equal(await desktop.count(),0);
+  await click('next');
+  assert.deepEqual(await last(),{action:'finish',restartApp:true});
+  await finishReply(false);
+  assert.match(await page.locator('.wizard-error').textContent(),/^Installation is complete/);
+  assert.equal(await btn('next').textContent(),'Retry');
+  assert(await restart.isChecked() && await restart.isEnabled());
+  await restart.uncheck();
+  await click('next');
+  assert.deepEqual(await last(),{action:'finish',restartApp:false});
+  await finishReply(true);
+  assert.deepEqual(await last(),{action:'quit'});
+  for(const exit of ['skip-finish','window-close','escape','native-close']){
+    await maintained(shortcutInstaller,same,null,true);
+    await click('next');
+    await finishReply(false);
+    const before=await finishCount();
+    if(exit==='escape') await page.keyboard.press('Escape');
+    else if(exit==='native-close') await receive({type:'close'});
+    else await click(exit);
+    assert.deepEqual(await last(),{action:'quit'});
+    assert.equal(await finishCount(),before);
+  }
+
   // A design canvas and a simulation can preview the choice without
   // changing the project or touching the desktop.
   await page.setViewportSize({width:1376,height:860});
@@ -1495,6 +1568,7 @@ async function run(browser) {
   await click('preview');
   await click('next');
   await desktop.waitFor();
+  assert.equal(await restart.count(),0);
   await desktop.uncheck();
   await click('next');
   assert.equal(await page.evaluate(()=>messages.length),beforePreview);
@@ -1511,6 +1585,29 @@ async function run(browser) {
   await init('studio',{project:shortcutInstaller});
   await click('choose:2');
   assert(await desktop.isChecked());
+  assert.equal(await restart.count(),0);
+
+  // An external WM_CLOSE (including an updater's shutdown request) closes
+  // Studio during preview. Esc still goes back to the editor without quitting.
+  await page.keyboard.press('F5');
+  await page.locator('#wizard').waitFor();
+  const beforeClose=await countMessages();
+  await page.keyboard.press('Escape');
+  assert.equal(await countMessages(),beforeClose);
+  await page.keyboard.press('F5');
+  await receive({type:'close'});
+  assert.equal(await countMessages(),beforeClose+1);
+  assert.deepEqual(await last(),{action:'quit'});
+  await init('studio');
+  await bind('steps.0.title').fill('Unsaved title');
+  await page.keyboard.press('F5');
+  const dirtyClose=await countMessages();
+  await receive({type:'close'});
+  assert.match(await page.locator('#prompt').innerText(),/저장하지 않은 변경 사항/);
+  await page.locator('#prompt button[value=cancel]').click();
+  await page.locator('#prompt').waitFor({state:'detached'});
+  assert.equal(await countMessages(),dirtyClose);
+  assert.equal(await bind('steps.0.title').inputValue(),'Unsaved title');
   assert.deepEqual(errors,[]);
 }
 

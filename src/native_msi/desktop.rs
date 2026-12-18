@@ -15,7 +15,7 @@ pub(super) struct Choice {
     pub link: Shortcut,
     pub module: String,
     pub explicit: bool,
-    sha256: String,
+    pub(super) sha256: String,
 }
 
 impl Choice {
@@ -160,13 +160,12 @@ impl Plan {
     }
 }
 
-/// Run only the changed desktop features. The helper holds the signed database
-/// across both actions; caller-supplied web data never names a file or feature.
-pub fn finish_desktop(bundle: &Verified, result: &Value, checked: bool) -> Result<()> {
-    ensure!(
-        !bundle.managed && result["desktop_shortcut"].is_object(),
-        "no pending desktop choice"
-    );
+/// A user can leave Finish open while another installer changes the product.
+/// Only use the host's retained result and the signed package's launchers.
+pub(super) fn verified_install<'a>(
+    bundle: &Verified,
+    result: &'a Value,
+) -> Result<(&'a Path, state::Installed)> {
     let p = &bundle.project;
     let dir = Path::new(
         result["directory"]
@@ -175,7 +174,8 @@ pub fn finish_desktop(bundle: &Verified, result: &Value, checked: bool) -> Resul
     );
     let current = state::lookup(p)?.context("product is no longer installed")?;
     ensure!(
-        current.code == guid(product(p))
+        !bundle.managed
+            && current.code == guid(product(p))
             && current.directory.as_deref().is_some_and(|path| {
                 path == dir || path.as_os_str().eq_ignore_ascii_case(dir.as_os_str())
             })
@@ -187,11 +187,28 @@ pub fn finish_desktop(bundle: &Verified, result: &Value, checked: bool) -> Resul
     );
     let cached = runtime::read(&current.cached)?;
     ensure!(
-        cached.signature["certificate_sha256"] == bundle.signature["certificate_sha256"]
+        !cached.managed
+            && guid(product(&cached.project)) == current.code
+            && cached.signature["certificate_sha256"] == bundle.signature["certificate_sha256"]
             && json!(cached.desktop) == json!(bundle.desktop),
-        "desktop shortcut package changed"
+        "installed launcher package changed"
     );
-    drop(cached);
+    Ok((dir, current))
+}
+
+pub fn finish_desktop(bundle: &Verified, result: &Value, checked: bool) -> Result<()> {
+    apply(bundle, result, checked).map(|_| ())
+}
+
+/// Run only the changed desktop features. Return false if Windows Installer
+/// requested a reboot, in which case we must not start a new process.
+pub(super) fn apply(bundle: &Verified, result: &Value, checked: bool) -> Result<bool> {
+    ensure!(
+        result["desktop_shortcut"].is_object(),
+        "no pending desktop choice"
+    );
+    let p = &bundle.project;
+    let (dir, current) = verified_install(bundle, result)?;
     let mut changes = Vec::new();
     for item in &bundle.desktop {
         if !current.modules.contains(&item.module) {
@@ -215,7 +232,7 @@ pub fn finish_desktop(bundle: &Verified, result: &Value, checked: bool) -> Resul
         changes.push(item.id());
     }
     if changes.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     let action = if checked { "ADDLOCAL" } else { "REMOVE" };
     let source = runtime::maintenance_source(bundle, Some(&current))?;
@@ -240,7 +257,7 @@ pub fn finish_desktop(bundle: &Verified, result: &Value, checked: bool) -> Resul
             );
         }
     }
-    Ok(())
+    Ok(status == 0)
 }
 
 #[cfg(test)]
@@ -250,7 +267,7 @@ mod tests {
     use msi::Select;
     use std::fs;
 
-    fn package(root: &Path, scope: Scope, explicit: bool) -> Result<Project> {
+    fn package(root: &Path, scope: Scope, explicit: bool, app: Option<&Path>) -> Result<Project> {
         let mut p: Project = serde_json::from_str(crate::project::TEMPLATE)?;
         p.scope = scope;
         p.package_format = PackageFormat::Msi;
@@ -268,7 +285,11 @@ mod tests {
         }
         fs::create_dir(root.join("payload"))?;
         let source = root.join("payload/app.exe");
-        fs::write(&source, b"test placeholder")?;
+        if let Some(exe) = app {
+            fs::copy(exe, &source)?;
+        } else {
+            fs::write(&source, b"test placeholder")?;
+        }
         let path = root.join("app.msi");
         fs::File::create(&path)?;
         native_msi::create(
@@ -286,7 +307,7 @@ mod tests {
     fn hidden_feature_owns_the_link_and_a_separate_registry_key_path() -> Result<()> {
         for (scope, explicit) in [(Scope::User, true), (Scope::Machine, false)] {
             let root = tempfile::tempdir()?;
-            let p = package(root.path(), scope, explicit)?;
+            let p = package(root.path(), scope, explicit, None)?;
             let mut db = msi::open(root.path().join("app.msi"))?;
             let items: Vec<Choice> = serde_json::from_reader(db.read_stream(STREAM)?)?;
             assert_eq!(items.len(), 1);
@@ -343,7 +364,8 @@ mod tests {
             "test requires local development signing"
         );
         let root = tempfile::tempdir()?;
-        let p = package(root.path(), Scope::User, explicit)?;
+        let fixture = (!explicit).then(std::env::current_exe).transpose()?;
+        let p = package(root.path(), Scope::User, explicit, fixture.as_deref())?;
         let dir = root.path().join("installed");
         let path = root.path().join("app.msi");
         // Never install a link onto the user's actual desktop. Redirect the
@@ -383,15 +405,41 @@ mod tests {
         let link = dir.join(format!("{}.lnk", p.app.name));
         let result = runtime::run(&bundle, Install, &options)?;
         assert_eq!(result["desktop_shortcut"]["checked"], true);
+        assert!(result.get("restart_app").is_none());
+        assert!(native_msi::finish_wizard(&bundle, &result, Some(false), true).is_err());
         assert!(!link.exists());
         finish_desktop(&bundle, &result, false)?;
         assert!(!link.exists());
+        if fixture.is_some() {
+            // Opting out of the shortcut must not disable process detection.
+            // This private child responds to WM_CLOSE on a hidden window.
+            let ready = root.path().join("ready");
+            let mut child = Command::new(dir.join("app.exe"))
+                .args(["--exact", "app_process::tests::fixture", "--ignored"])
+                .env("RSI_TEST_APP_READY", &ready)
+                .spawn()?;
+            let start = std::time::Instant::now();
+            while !ready.is_file() {
+                ensure!(child.try_wait()?.is_none() && start.elapsed().as_secs() < 10);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let result = runtime::run(&bundle, Reinstall, &options)?;
+            assert!(child.wait()?.success());
+            assert_eq!(result["restart_app"], true);
+            assert_eq!(result["desktop_shortcut"]["checked"], false);
+            fs::write(dir.join("app.exe"), b"changed")?;
+            assert!(native_msi::finish_wizard(&bundle, &result, Some(false), true).is_err());
+            fs::copy(root.path().join("payload/app.exe"), dir.join("app.exe"))?;
+            native_msi::finish_wizard(&bundle, &result, Some(false), false)?;
+            assert!(!link.exists());
+        }
         let result = runtime::run(&bundle, Repair, &options)?;
+        assert!(result.get("restart_app").is_none());
         assert_eq!(result["desktop_shortcut"]["checked"], false);
         fs::write(dir.join("app.exe"), b"changed")?;
         assert!(finish_desktop(&bundle, &result, true).is_err());
         assert!(!link.exists());
-        fs::write(dir.join("app.exe"), b"test placeholder")?;
+        fs::copy(root.path().join("payload/app.exe"), dir.join("app.exe"))?;
         finish_desktop(&bundle, &result, true)?;
         assert!(link.is_file());
         fs::remove_file(&link)?;

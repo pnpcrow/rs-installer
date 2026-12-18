@@ -1,5 +1,5 @@
-//! A wizard finishes the installation before offering a shortcut. Keep the
-//! signed target selection in the host and bind it to this exact receipt.
+//! Bind the wizard's optional shortcut and restart to this exact installation.
+//! Only booleans come back from the web view, never launch targets or arguments.
 use super::*;
 use crate::{desktop::is_launcher, model::Shortcut};
 
@@ -33,14 +33,19 @@ pub(super) fn offer(dir: &Path, launchers: &[Shortcut], preference: Option<bool>
 }
 
 #[cfg(windows)]
-pub fn finish_desktop(result: &Value, checked: bool) -> Result<()> {
-    finish(result, checked, integration::desktop)
+pub fn finish_wizard(
+    result: &Value,
+    desktop: Option<bool>,
+    restart_args: Option<&[String]>,
+) -> Result<()> {
+    finish(result, desktop, restart_args, integration::desktop)
 }
 
 #[cfg(windows)]
 fn finish(
     result: &Value,
-    checked: bool,
+    desktop: Option<bool>,
+    restart_args: Option<&[String]>,
     apply: impl FnOnce(&Path, &Project, &[Shortcut]) -> Result<integration::Undo>,
 ) -> Result<()> {
     let dir = Path::new(
@@ -49,15 +54,43 @@ fn finish(
             .context("missing installation folder")?,
     );
     let offer = &result["desktop_shortcut"];
+    ensure!(
+        desktop.is_some() == offer.is_object(),
+        "invalid desktop choice"
+    );
+    ensure!(
+        restart_args.is_none() || result["restart_app"] == true,
+        "no pending restart"
+    );
+    if desktop.is_none() && restart_args.is_none() {
+        return Ok(());
+    }
     let _lock = lock_destination(dir, "다른 설치 작업이 진행 중입니다.")?;
     maintenance::check_path(dir)?;
     let path = dir.join(RECEIPT);
     reject_link(&path)?;
     let bytes = fs::read(&path)?;
+    let hash = hex::encode(Sha256::digest(&bytes));
+    let target = &result["restart_target"];
     ensure!(
-        offer["receipt_sha256"] == hex::encode(Sha256::digest(&bytes)),
+        (desktop.is_none() || offer["receipt_sha256"] == hash)
+            && (restart_args.is_none() || target["receipt_sha256"] == hash),
         "설치 이후 앱 상태가 변경되었습니다. The installation has changed."
     );
+    let launch = || -> Result<()> {
+        if let Some(args) = restart_args {
+            launch_installed(
+                dir,
+                target["path"].as_str().context("missing launch target")?,
+                target["sha256"].as_str().context("missing launch hash")?,
+                args,
+            )?;
+        }
+        Ok(())
+    };
+    let Some(checked) = desktop else {
+        return launch();
+    };
     // Patch only the shortcut fields. Older receipts may contain additional
     // protection for settings that their original uninstaller still needs.
     let mut raw: Value = serde_json::from_slice(&bytes)?;
@@ -86,6 +119,12 @@ fn finish(
     raw["project"]["shortcuts"] = json!(effective);
     raw["desktop_shortcut"] = json!(checked);
     save_json(&path, &raw)?;
+    if let Err(err) = launch() {
+        // Undo the link and its preference together so retrying Finish (or
+        // clearing Restart) works without repeating the installation.
+        crate::project::atomic(&path, &bytes)?;
+        return Err(err);
+    }
     changes.commit();
     Ok(())
 }
@@ -95,6 +134,135 @@ mod tests {
     use super::*;
     use crate::{native_msi, package, project};
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    const FIXTURE: &str = "rsi-finish-fixture.exe";
+
+    #[test]
+    #[ignore = "private child of the wizard restart test"]
+    fn record_restart() -> Result<()> {
+        if env::current_exe()?.ends_with(FIXTURE) {
+            fs::write("restarted", b"ok")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "runs a signed test application in a temporary installation"]
+    fn wizard_restart_waits_for_finish_and_rechecks_the_installation() -> Result<()> {
+        use std::{
+            process::Command,
+            thread,
+            time::{Duration, Instant},
+        };
+        if env::var_os("RSI_SIGN_THUMBPRINT").is_some()
+            || env::var_os("RSI_TIMESTAMP_URL").is_some()
+        {
+            return Ok(());
+        }
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("project");
+        let dir = tmp.path().join("app");
+        let id = format!("RsiRestart{}", uuid::Uuid::new_v4().simple());
+        let mut src = project::init(&root, &id, &id, "ko")?;
+        src.project.register_uninstaller = false;
+        src.project.autoupdate.executable = FIXTURE.into();
+        src.project.autoupdate.args = vec![
+            "--exact".into(),
+            "engine::desktop_choice::tests::record_restart".into(),
+            "--ignored".into(),
+        ];
+        let args = &src.project.autoupdate.args;
+        fs::copy(env::current_exe()?, root.join("payload").join(FIXTURE))?;
+        let pair = package::build(&root, &src, true, |_| Ok(()))?;
+        let install = |format: &str, mode| -> Result<Value> {
+            let path = Path::new(pair[format]["output"].as_str().unwrap());
+            let bundle = if format == "exe" {
+                native_msi::unwrap_exe(Bundle::open(path)?)?
+            } else {
+                native_msi::open(native_msi::read(path)?, None)?
+            };
+            assert_eq!(&bundle.source.project.autoupdate.args, args);
+            run_managed(
+                bundle,
+                Operation::Install,
+                Options {
+                    defer_desktop: true,
+                    dir: Some(dir.clone()),
+                    mode: Some(mode),
+                    ..Default::default()
+                },
+                &mut |_, _| Ok(()),
+                &mut |_, _| Ok(Value::Null),
+            )
+        };
+        let app = dir.join(FIXTURE);
+        let marker = dir.join("restarted");
+        let ready = tmp.path().join("ready");
+        let wait = |path: &Path| -> Result<()> {
+            let now = Instant::now();
+            while !path.exists() {
+                ensure!(
+                    now.elapsed() < Duration::from_secs(8),
+                    "missing {}",
+                    path.display()
+                );
+                thread::sleep(Duration::from_millis(25));
+            }
+            Ok(())
+        };
+        let open = || -> Result<_> {
+            let child = Command::new(&app)
+                .args(["--exact", "app_process::tests::fixture", "--ignored"])
+                .env("RSI_TEST_APP_READY", &ready)
+                .spawn()?;
+            wait(&ready)?;
+            fs::remove_file(&ready)?;
+            Ok(child)
+        };
+        let fresh = install("exe", Operation::Install)?;
+        assert!(fresh["restart_app"].is_null());
+        assert!(finish_wizard(&fresh, Some(false), Some(args)).is_err());
+        let idle = install("msi", Operation::Repair)?;
+        assert!(idle["restart_app"].is_null());
+        let mut child = open()?;
+        let reinstall = install("exe", Operation::Reinstall)?;
+        assert!(child.wait()?.success());
+        assert_eq!(reinstall["restart_app"], true);
+        finish_wizard(&reinstall, Some(false), None)?;
+        let mut child = open()?;
+        let repair = install("msi", Operation::Repair)?;
+        assert!(child.wait()?.success());
+        assert_eq!(repair["installed_files"], 0);
+        assert_eq!(repair["restart_app"], true);
+        assert!(!marker.exists());
+
+        // A user may already have reopened the app while Finish is on screen.
+        // The restart-only path must not launch another copy or require a link.
+        let mut reopened = open()?;
+        let mut restart_only = repair.clone();
+        restart_only
+            .as_object_mut()
+            .unwrap()
+            .remove("desktop_shortcut");
+        finish_wizard(&restart_only, None, Some(args))?;
+        crate::app_process::shutdown(std::slice::from_ref(&app), 5, false)?;
+        assert!(reopened.wait()?.success());
+        assert!(!marker.exists());
+
+        let receipt = dir.join(RECEIPT);
+        let before = fs::read(&receipt)?;
+        fs::write(&receipt, b"changed")?;
+        assert!(finish_wizard(&repair, Some(false), Some(args)).is_err());
+        fs::write(&receipt, &before)?;
+        fs::write(&app, b"changed")?;
+        assert!(finish_wizard(&repair, Some(false), Some(args)).is_err());
+        assert_eq!(fs::read(&receipt)?, before);
+        assert!(!marker.exists());
+        fs::copy(env::current_exe()?, &app)?;
+        finish_wizard(&repair, Some(false), Some(args))?;
+        wait(&marker)?;
+        Ok(())
+    }
 
     #[test]
     fn signed_wizard_defers_the_launcher_and_remembers_the_finish_choice() -> Result<()> {
@@ -137,7 +305,7 @@ mod tests {
         };
         let hashes = format!(r"Software\{id}");
         let choose = |state: &Value, checked| {
-            finish(state, checked, |dir, old, desired| {
+            finish(state, Some(checked), None, |dir, old, desired| {
                 integration::test_desktop(dir, old, desired, &folder, &hashes)
             })
         };

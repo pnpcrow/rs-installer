@@ -1,4 +1,4 @@
-use super::{CAB, PROJECT_STREAM, family, guid, product, state, tables::feature};
+use super::{CAB, PROJECT_STREAM, desktop, family, guid, product, state, tables::feature};
 use crate::{
     driver,
     engine::{Operation, Options, select_operation},
@@ -25,6 +25,7 @@ pub struct Verified {
     pub project: Project,
     maintenance: bool,
     pub managed: bool,
+    pub(super) desktop: Vec<desktop::Choice>,
     pub wizard: bool,
     // Keep the verified source locked against writes and replacement during msiexec.
     pub(super) path: PathBuf,
@@ -96,9 +97,20 @@ pub fn read(path: &Path) -> Result<Verified> {
             == (project.scope == Scope::Machine).then_some("1"),
         "MSI scope mismatch"
     );
+    let desktop = if !managed && db.has_stream(desktop::STREAM) {
+        let mut data = Vec::new();
+        db.read_stream(desktop::STREAM)?
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut data)?;
+        ensure!(data.len() <= 8 * 1024 * 1024, "oversized desktop manifest");
+        serde_json::from_slice(&data)?
+    } else {
+        Vec::new()
+    };
     Ok(Verified {
         project,
         managed,
+        desktop,
         wizard,
         temporary: None,
         signature,
@@ -110,7 +122,7 @@ pub fn read(path: &Path) -> Result<Verified> {
 }
 
 #[cfg(windows)]
-fn installed_component(p: &Project, file: &Path) -> Result<PathBuf> {
+pub(super) fn installed_component(p: &Project, file: &Path) -> Result<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
         INSTALLSTATE_LOCAL, MsiGetComponentPathW,
@@ -132,7 +144,7 @@ fn installed_component(p: &Project, file: &Path) -> Result<PathBuf> {
     };
     ensure!(
         state == INSTALLSTATE_LOCAL && len > 0 && (len as usize) < path.len(),
-        "driver component not installed for this MSI version: {}",
+        "component not installed for this MSI version: {}",
         file.display()
     );
     Ok(PathBuf::from(std::ffi::OsString::from_wide(
@@ -196,7 +208,7 @@ pub fn run_driver(
 }
 
 #[cfg(windows)]
-fn msiexec() -> Result<PathBuf> {
+pub(super) fn msiexec() -> Result<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buf = [0; 32768];
@@ -209,7 +221,7 @@ fn msiexec() -> Result<PathBuf> {
     Ok(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])).join("msiexec.exe"))
 }
 #[cfg(not(windows))]
-fn msiexec() -> Result<PathBuf> {
+pub(super) fn msiexec() -> Result<PathBuf> {
     anyhow::bail!("Windows Installer is required")
 }
 
@@ -284,6 +296,39 @@ fn missing_value(_: Scope, _: &crate::model::Registry) -> Result<bool> {
     anyhow::bail!("Windows Installer is required")
 }
 
+// Windows Installer SecureRepair resolves the original package name within
+// the current source directory. The EXE extracts its MSI to a new random
+// name on every run. Never probe a sibling supplied by an untrusted directory.
+pub(super) fn maintenance_source(
+    bundle: &Verified,
+    installed: Option<&state::Installed>,
+) -> Result<Option<(Verified, tempfile::TempDir)>> {
+    let Some(old) = installed.filter(|old| {
+        bundle
+            .path
+            .file_name()
+            .is_none_or(|n| !n.eq_ignore_ascii_case(&old.package_name))
+    }) else {
+        return Ok(None);
+    };
+    let filename = relative(&old.package_name, false)?;
+    ensure!(
+        filename.components().count() == 1 && is_msi(&filename),
+        "invalid installed package name"
+    );
+    let source = tempfile::tempdir()?;
+    let path = source.path().join(filename);
+    let mut dest = File::create_new(&path)?;
+    std::io::copy(&mut File::open(&bundle.path)?, &mut dest)?;
+    drop(dest);
+    let locked = read(&path)?;
+    ensure!(
+        package::digest(&path)? == package::digest(&bundle.path)?,
+        "repair source changed"
+    );
+    Ok(Some((locked, source)))
+}
+
 pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Value> {
     use Operation::*;
     let p = &bundle.project;
@@ -293,6 +338,7 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
     let installed = state::lookup(p)?;
     let detected = state::describe(p, installed.as_ref())?;
     let mut maintenance = bundle.maintenance;
+    let mut legacy_links = Vec::new();
     if let Some(previous) = &installed {
         // Windows Installer 5 retains the original signed database in its cache.
         // Do not hold a file lock there while msiexec removes the old product.
@@ -312,6 +358,12 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
         if requested != Uninstall {
             if !bundle.managed {
                 check_settings(&cached.project, p)?;
+                if !bundle.desktop.is_empty()
+                    && cached.desktop.is_empty()
+                    && previous.version != p.app.version
+                {
+                    legacy_links = desktop::legacy_links(&cached, previous);
+                }
             }
             if detected.action == Repair {
                 maintenance = cached.maintenance;
@@ -405,38 +457,24 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
             "cancelled"
         );
     }
-    // Windows Installer SecureRepair resolves the original package name
-    // within the current source directory. The EXE extracts its MSI to a
-    // new random name on every run. Never probe a sibling supplied by an
-    // untrusted directory or point MSI at a different package with that name.
-    let source;
-    let locked;
-    let path = if let Some(old) = installed.as_ref().filter(|old| {
-        matches!(op, Repair | Reinstall)
-            && bundle
-                .path
-                .file_name()
-                .is_none_or(|n| !n.eq_ignore_ascii_case(&old.package_name))
-    }) {
-        let filename = relative(&old.package_name, false)?;
-        ensure!(
-            filename.components().count() == 1 && is_msi(&filename),
-            "invalid installed package name"
-        );
-        source = tempfile::tempdir()?;
-        let path = source.path().join(filename);
-        let mut dest = File::create_new(&path)?;
-        std::io::copy(&mut File::open(&bundle.path)?, &mut dest)?;
-        drop(dest);
-        locked = read(&path)?;
-        ensure!(
-            package::digest(&path)? == package::digest(&bundle.path)?,
-            "repair source changed"
-        );
-        &locked.path
+    let desktop = if op == Uninstall {
+        desktop::Plan::default()
     } else {
-        &bundle.path
+        desktop::Plan::new(
+            bundle,
+            &modules,
+            installed.as_ref(),
+            &legacy_links,
+            opts.defer_desktop,
+        )?
     };
+    let source = maintenance_source(
+        bundle,
+        installed
+            .as_ref()
+            .filter(|_| matches!(op, Repair | Reinstall)),
+    )?;
+    let path = source.as_ref().map_or(&bundle.path, |(db, _)| &db.path);
     command.arg(flag).arg(path).arg("/norestart");
     if bundle.managed {
         command.arg("RSI_ENGINE=1");
@@ -481,6 +519,7 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
             // contain only features that were already on disk and stay selected.
             let mut retained = vec!["RsiBase".to_owned()];
             retained.extend(registry.iter().cloned());
+            retained.extend(desktop.install.iter().cloned());
             retained.extend(
                 modules
                     .iter()
@@ -495,6 +534,7 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
             let mut repair = vec!["RsiBase".to_owned()];
             repair.extend(modules.iter().map(|id| feature(id)));
             repair.extend(registry.iter().cloned());
+            repair.extend(desktop.install.iter().cloned());
             command
                 .arg(format!("REINSTALL={}", repair.join(",")))
                 .arg("REINSTALLMODE=pums");
@@ -504,6 +544,7 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
     if !matches!(op, Repair | Uninstall) {
         let mut selected = vec!["RsiBase".to_owned()];
         selected.extend(registry);
+        selected.extend(desktop.install.iter().cloned());
         selected.extend(modules.iter().map(|id| feature(id)));
         command.arg(format!("ADDLOCAL={}", selected.join(",")));
         let remove = p
@@ -511,6 +552,7 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
             .iter()
             .filter(|m| !modules.contains(&m.id))
             .map(|m| feature(&m.id))
+            .chain(desktop.remove.iter().cloned())
             .collect::<Vec<_>>();
         if !remove.is_empty() {
             command.arg(format!("REMOVE={}", remove.join(",")));
@@ -532,11 +574,15 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
             "unexpected registered MSI version after {op:?}"
         );
     }
-    Ok(
-        json!({"action":op,"exit_code":status,"reboot_required":status!=0,
+    let mut result = json!({"action":op,"exit_code":status,"reboot_required":status!=0,
         "directory":directory,"product_code":guid(product(p)),"scope":p.scope,
         "installed_version":detected.installed_version,"previous_version":detected.installed_version,
         "version":p.app.version,"warning":detected.warning,"modules":modules,
-        "drivers_applied":false}),
-    )
+        "drivers_applied":false});
+    if status == 0
+        && let Some(prompt) = desktop.prompt(bundle, &modules, &directory)
+    {
+        result["desktop_shortcut"] = prompt;
+    }
+    Ok(result)
 }

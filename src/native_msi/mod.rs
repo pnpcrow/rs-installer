@@ -1,10 +1,12 @@
 //! x64 Windows Installer packages with a shared, signed interactive wizard.
 mod bridge;
+mod desktop;
 mod runtime;
 mod state;
 mod tables;
 
 pub use bridge::{apply, open, run, unwrap_exe};
+pub use desktop::finish_desktop;
 pub use runtime::run as run_legacy;
 pub use runtime::{Verified, is_msi, read, run_driver};
 pub use state::detect;
@@ -316,7 +318,12 @@ fn create(
         components.shortcuts.clear();
         components.settings.files.clear();
     }
-    tables::populate(&mut pkg, &components, files, codepage, managed)?;
+    let desktop = desktop::prepare(&mut components, files)?;
+    tables::populate(&mut pkg, &components, files, codepage, managed, &desktop)?;
+    if !desktop.is_empty() {
+        pkg.write_stream(desktop::STREAM)?
+            .write_all(&serde_json::to_vec(&desktop)?)?;
+    }
     io::copy(&mut File::open(wizard)?, &mut pkg.write_stream(WIZARD)?)?;
     if managed {
         pkg.write_stream("RSI.Managed")?.write_all(b"1")?;

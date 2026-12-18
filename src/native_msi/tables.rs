@@ -208,6 +208,7 @@ pub(super) fn populate(
     files: &BTreeMap<String, Entry>,
     cp: CodePage,
     managed: bool,
+    desktop: &[super::desktop::Choice],
 ) -> Result<()> {
     let mut table = |t: &str, s: &str, r: Rows| define(db, cp, t, s, r);
     let app = &p.app;
@@ -442,11 +443,50 @@ pub(super) fn populate(
         };
         let id = identifier("S", &format!("{dir}/{}", s.name));
         let working = dirs.dir(file.dest.parent().unwrap());
+        let owner = if let Some(item) = desktop
+            .iter()
+            .find(|item| s.location == "desktop" && item.link.name == s.name)
+        {
+            // Give the shortcut its own component and key path. Changing its
+            // feature at Finish must not reinstall the application executable.
+            let fid = item.id();
+            let cid = format!("C{fid}");
+            features.push(row![
+                fid.clone(),
+                feature(&item.module),
+                N,
+                N,
+                0,
+                if item.explicit { 1 } else { 2 },
+                N,
+                8
+            ]);
+            registry.push(row![
+                fid.clone(),
+                if machine { 2 } else { 1 },
+                format!(r"Software\RSInstaller\Products\{upgrade}"),
+                fid.clone(),
+                "1",
+                cid.clone()
+            ]);
+            components.push(row![
+                cid.clone(),
+                Uuid::new_v5(&family(p), fid.as_bytes()),
+                dir,
+                260,
+                N,
+                fid.clone()
+            ]);
+            associations.insert((fid, cid.clone()));
+            cid
+        } else {
+            identifier("C", &path)
+        };
         links.push(row![
             id.clone(),
             dir,
             name(&id, &s.name),
-            identifier("C", &path),
+            owner,
             format!("[#{}]", file.file_id),
             N,
             N,

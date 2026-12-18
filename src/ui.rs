@@ -434,6 +434,7 @@ mod desktop {
         options.modules = Some(serde_json::from_value(msg["modules"].clone())?);
         options.allow_build = msg["allowBuild"] == true;
         options.accept_license = msg["acceptLicense"] == true;
+        options.defer_desktop = true;
         let mut file = log
             .map(|path| fs::File::options().create(true).append(true).open(path))
             .transpose()?;
@@ -589,6 +590,7 @@ mod desktop {
             .context("Microsoft Edge WebView2 Runtime이 필요합니다.")?;
         let worker = events.create_proxy();
         let mut busy = false;
+        let mut completed: Option<Value> = None;
         let mut started = false;
         let mut maximized = false;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -625,6 +627,14 @@ mod desktop {
                 Event::UserEvent(Message::Progress(data)) => reply(&data),
                 Event::UserEvent(Message::Response(data)) => {
                     busy = false;
+                    if data["action"] == "install"
+                        && data["ok"] == true
+                        && data["data"]["desktop_shortcut"].is_object()
+                    {
+                        completed = Some(data["data"].clone());
+                    } else if data["action"] == "finish" && data["ok"] == true {
+                        completed = None;
+                    }
                     reply(&data);
                 }
                 Event::UserEvent(Message::Request(msg)) => {
@@ -680,7 +690,32 @@ mod desktop {
                                 let _ = send.send_event(Message::Response(response(&action, res)));
                             });
                         }
-                        "install" if !studio => {
+                        "finish" if !studio => {
+                            let (Some(result), Some(checked)) =
+                                (completed.clone(), msg["desktopShortcut"].as_bool())
+                            else {
+                                reply(&response(
+                                    &action,
+                                    Err(anyhow::anyhow!("No pending desktop option")),
+                                ));
+                                return;
+                            };
+                            let db = wizard.as_ref().unwrap().bundle.msi.clone();
+                            let send = worker.clone();
+                            busy = true;
+                            thread::spawn(move || {
+                                let res = if let Some(db) = db.filter(|db| !db.managed) {
+                                    native_msi::finish_desktop(&db, &result, checked)
+                                } else {
+                                    engine::finish_desktop(&result, checked)
+                                };
+                                let _ = send.send_event(Message::Response(response(
+                                    &action,
+                                    res.map(|_| Value::Null),
+                                )));
+                            });
+                        }
+                        "install" if !studio && completed.is_none() => {
                             busy = true;
                             cancel.store(false, Ordering::Relaxed);
                             let stop = cancel.clone();

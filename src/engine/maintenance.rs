@@ -143,7 +143,7 @@ pub fn directory(p: &Project, requested: Option<&Path>) -> Result<PathBuf> {
     Ok(path.components().collect())
 }
 
-fn check_path(dir: &Path) -> Result<()> {
+pub(super) fn check_path(dir: &Path) -> Result<()> {
     ensure!(
         dir.is_absolute() && dir.file_name().is_some(),
         "설치 위치는 전용 하위 폴더여야 합니다."

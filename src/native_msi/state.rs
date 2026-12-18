@@ -26,6 +26,27 @@ pub fn detect(project: &Project) -> Result<Detection> {
 }
 
 #[cfg(not(windows))]
+pub(super) fn selected(_: &str, _: &str) -> Result<Option<bool>> {
+    anyhow::bail!("Windows Installer is required")
+}
+
+#[cfg(windows)]
+pub(super) fn selected(product: &str, feature: &str) -> Result<Option<bool>> {
+    use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
+        INSTALLSTATE_ABSENT, INSTALLSTATE_LOCAL, INSTALLSTATE_UNKNOWN, MsiQueryFeatureStateW,
+    };
+    let product = product.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let id = feature.encode_utf16().chain([0]).collect::<Vec<_>>();
+    // SAFETY: both identifiers are terminated and remain live through the query.
+    match unsafe { MsiQueryFeatureStateW(product.as_ptr(), id.as_ptr()) } {
+        INSTALLSTATE_LOCAL => Ok(Some(true)),
+        INSTALLSTATE_ABSENT => Ok(Some(false)),
+        INSTALLSTATE_UNKNOWN => Ok(None),
+        state => anyhow::bail!("cannot determine MSI feature state for {feature} ({state})"),
+    }
+}
+
+#[cfg(not(windows))]
 pub(super) fn lookup(_: &Project) -> Result<Option<Installed>> {
     anyhow::bail!("Windows Installer is required")
 }
@@ -40,9 +61,8 @@ pub(super) fn lookup(p: &Project) -> Result<Option<Installed>> {
         System::ApplicationInstallationAndServicing::{
             INSTALLPROPERTY_ASSIGNMENTTYPE, INSTALLPROPERTY_INSTALLLOCATION,
             INSTALLPROPERTY_LOCALPACKAGE, INSTALLPROPERTY_PACKAGENAME,
-            INSTALLPROPERTY_VERSIONSTRING, INSTALLSTATE_ABSENT, INSTALLSTATE_DEFAULT,
-            INSTALLSTATE_LOCAL, INSTALLSTATE_UNKNOWN, MsiEnumRelatedProductsW, MsiGetProductInfoW,
-            MsiQueryFeatureStateW, MsiQueryProductStateW,
+            INSTALLPROPERTY_VERSIONSTRING, INSTALLSTATE_DEFAULT, MsiEnumRelatedProductsW,
+            MsiGetProductInfoW, MsiQueryProductStateW,
         },
     };
 
@@ -118,18 +138,12 @@ pub(super) fn lookup(p: &Project) -> Result<Option<Installed>> {
     }
     let mut modules = Vec::new();
     for module in &p.modules {
-        let id = wide(feature(&module.id));
-        // SAFETY: both identifiers are terminated and remain live through the query.
-        let state = unsafe { MsiQueryFeatureStateW(code.as_ptr(), id.as_ptr()) };
-        match state {
-            INSTALLSTATE_LOCAL => modules.push(module.id.clone()),
-            INSTALLSTATE_ABSENT => {}
+        match selected(&expected, &feature(&module.id))? {
+            Some(true) => modules.push(module.id.clone()),
+            Some(false) => {}
             // New features have no previous selection to carry over.
-            INSTALLSTATE_UNKNOWN if version != p.app.version => {}
-            _ => anyhow::bail!(
-                "cannot determine installed feature state for {} ({state})",
-                module.id
-            ),
+            None if version != p.app.version => {}
+            None => anyhow::bail!("unknown installed feature for {}", module.id),
         }
     }
     Ok(Some(Installed {

@@ -430,6 +430,9 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .wizard input:not([type=checkbox],[type=radio]):focus {border-color:var(--accent)}
 .wizard .checkbox {gap:11px;align-items:start;cursor:pointer}
 .wizard .checkbox input {margin-top:3px}
+.wizard footer .checkbox {min-height:40px;align-items:center;gap:9px;font-size:13px;font-weight:600}
+.wizard footer .checkbox input {margin:0}
+.wizard footer .checkbox input:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
 .wizard details,.wizard details summary:hover,.wizard small {color:var(--muted)}
 .wizard details {font-size:13px}
 .wizard details summary {font-weight:600}
@@ -484,6 +487,7 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .build-details {font-size:12px;margin-top:6px;user-select:text}
 .wizard-error {background:#fff0ed;color:#971d1d;font-size:13px;padding:12px 14px;
   border-radius:var(--radius);user-select:text;white-space:pre-wrap}
+.wizard [data-action=skip-shortcut] {align-self:flex-start;max-width:100%;color:var(--foreground);scroll-margin-bottom:10px}
 .meter-caption {justify-content:space-between;font-size:13px}
 .meter {overflow:hidden;height:8px;background:var(--line);border-radius:var(--radius);margin:8px 0 16px}
 .meter i {display:block;background:var(--accent);height:100%}

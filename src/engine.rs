@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 mod autoupdate;
+mod desktop_choice;
 mod maintenance;
 mod settings;
+#[cfg(windows)]
+pub use desktop_choice::finish_desktop;
 pub use maintenance::{Detection, Operation, detect_exe, detection, directory, select_operation};
 use std::{
     collections::BTreeMap,
@@ -28,6 +31,9 @@ type Register<'a> = dyn FnMut(Operation, &Options) -> Result<Value> + 'a;
 
 #[derive(Default, Clone, clap::Args)]
 pub struct Options {
+    /// The interactive wizard collects the desktop choice after installation.
+    #[arg(skip)]
+    pub defer_desktop: bool,
     /// Set the language of built-in controls (authored copy is unchanged)
     #[arg(long,value_parser=["ko","en"])]
     pub language: Option<String>,
@@ -74,6 +80,9 @@ fn parse_variable(value: &str) -> std::result::Result<(String, String), String> 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     project: Project,
+    /// None for old or unattended installs with no interactive decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    desktop_shortcut: Option<bool>,
     /// The MSI product owns registration and removal of this installation.
     #[serde(default)]
     managed: bool,
@@ -425,6 +434,19 @@ pub fn run_managed(
     run_inner(bundle, op, opts, report, Some(commit))
 }
 
+fn lock_destination(dir: &Path) -> Result<File> {
+    let key = hex::encode(Sha256::digest(dir.to_string_lossy().to_lowercase()));
+    let lock_path = env::temp_dir().join(format!("rsi-{key}.lock"));
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock.try_lock().context("다른 설치 작업이 진행 중입니다.")?;
+    Ok(lock)
+}
+
 fn run_inner(
     mut bundle: Bundle,
     op: Operation,
@@ -439,15 +461,7 @@ fn run_inner(
     );
     let dir = directory(&p, opts.dir.as_deref())?;
     let parent = dir.parent().context("invalid install directory")?;
-    let key = hex::encode(Sha256::digest(dir.to_string_lossy().to_lowercase()));
-    let lock_path = env::temp_dir().join(format!("rsi-{key}.lock"));
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path)?;
-    lock.try_lock().context("다른 설치 작업이 진행 중입니다.")?;
+    let _lock = lock_destination(&dir)?;
     let cert = bundle.signature["certificate_sha256"]
         .as_str()
         .context("missing certificate")?
@@ -476,6 +490,8 @@ fn run_inner(
     let ids: Vec<_> = modules.iter().map(|m| m.id.clone()).collect();
     let uninstall = op == Operation::Uninstall;
     let repair = op == Operation::Repair;
+    let preference = previous.as_ref().and_then(|r| r.desktop_shortcut);
+    let mut launchers = Vec::new();
     if repair && let Some(old) = &previous {
         ensure!(
             ids.len() == old.modules.len() && ids.iter().all(|id| old.modules.contains(id)),
@@ -598,11 +614,21 @@ fn run_inner(
             .run(&mut hooks, &ctx, &bundle.source.project, report)?;
         }
         if !repair {
+            if opts.defer_desktop || preference.is_some() {
+                launchers = crate::desktop::candidates(&p, outputs.values().flatten());
+                desktop_choice::prepare(
+                    &mut p.shortcuts,
+                    previous.as_ref(),
+                    &launchers,
+                    opts.defer_desktop,
+                );
+            }
             let retained_settings = settings::retained(previous.as_ref(), &p, &files);
             save_receipt(
                 &stage.path().join(RECEIPT),
                 &Receipt {
                     project: p.clone(),
+                    desktop_shortcut: preference,
                     managed,
                     modules: ids.clone(),
                     certificate: cert,
@@ -726,6 +752,17 @@ fn run_inner(
         }
         changed.add(&stage.path().join(RECEIPT), &dir.join(RECEIPT))?;
     }
+    if repair
+        && opts.defer_desktop
+        && let Some(old) = &previous
+    {
+        launchers = crate::desktop::candidates(&p, old.outputs.values().flatten());
+    }
+    let offer = if opts.defer_desktop && !launchers.is_empty() {
+        Some(desktop_choice::offer(&dir, &launchers, preference)?)
+    } else {
+        None
+    };
     report(94, tr("시스템 설정 적용 중", "Applying system settings"))?;
     let current = if repair {
         &previous.as_ref().context("missing receipt")?.project
@@ -807,6 +844,9 @@ fn run_inner(
         "warning":detected.warning,"uninstalled":uninstall, "autoupdate":auto});
     if let Some(msi) = registration {
         result["msi"] = msi;
+    }
+    if let Some(offer) = offer {
+        result["desktop_shortcut"] = offer;
     }
     Ok(result)
 }

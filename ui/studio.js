@@ -81,6 +81,9 @@ const wizardText = {
     folder:'설치 폴더', browse:'찾아보기', choose:'폴더 선택',
     fixedFolder:'모든 사용자에게 설치할 때는 설치 폴더를 변경할 수 없습니다.',
     installing:'설치 중', failed:'설치 실패', complete:'설치 완료', preparing:'설치 파일을 준비하고 있습니다.',
+    desktopShortcut:'바탕화면에 실행 아이콘 만들기',
+    shortcutFailed:'설치는 완료했지만 바탕화면 아이콘을 설정하지 못했습니다.',
+    skipShortcut:'바로가기 설정 건너뛰기',
     done:'마침', next:'다음', previous:'이전', close:'닫기', exit:'미리 보기 종료', cancel:'취소', retry:'다시 시도',
     noModules:'설치할 모듈을 선택하세요.', noLicense:'사용권 계약을 확인하고 동의하세요.',
     maintenance:'기존 설치를 찾았습니다', operation:'작업', installed:'현재 버전', packageVersion:'설치 파일',
@@ -115,6 +118,9 @@ const wizardText = {
     folder:'Installation folder', browse:'Browse', choose:'Choose a folder',
     fixedFolder:'The installation folder is fixed when installing for all users.',
     installing:'Installing', failed:'Installation failed', complete:'Installation complete', preparing:'Preparing installation files.',
+    desktopShortcut:'Create a desktop shortcut',
+    shortcutFailed:'Installation is complete. The desktop shortcut could not be set up.',
+    skipShortcut:'Skip shortcut',
     done:'Finish', next:'Next', previous:'Back', close:'Close', exit:'Exit preview', cancel:'Cancel', retry:'Retry',
     noModules:'Select at least one module to install.', noLicense:'Read and accept the license agreement.',
     maintenance:'Existing installation found', operation:'Action', installed:'Installed', packageVersion:'Installer',
@@ -214,7 +220,7 @@ function resetWizard() {
     path=base+project.app.install_dir.replaceAll('/','\\');
   }
   wiz = { step:0, directory:path, probe:null, checking:null,
-    percent:0, events:[], error:'', done:false, running:false };
+    percent:0, events:[], error:'', done:false, running:false, desktopShortcut:null, finishing:false };
   setDetection(host.mode==='wizard'?host.detection:null);
 }
 function setDetection(data) {
@@ -269,6 +275,26 @@ function selectedIds() {
 function selection() {
   const ids = selectedIds();
   return project.modules.filter(m=>ids.has(m.id));
+}
+// Studio can infer a target from the manifest. The live wizard uses only
+// the host's offer after it has verified which files were actually installed.
+function previewShortcut() {
+  const key=path=>path.replaceAll('\\','/').toLowerCase();
+  const exe=path=>/\.exe$/i.test(path);
+  const targets=modules=>modules.map(m=>m.target).filter(exe).map(key);
+  const active=new Set(targets(selection()));
+  const excluded=new Set([...project.settings.files,...(project.services??[]).map(s=>s.path)].map(key));
+  for(const path of targets(project.modules)) if(!active.has(path)) excluded.add(path);
+  const eligible=path=>exe(path) && !excluded.has(key(path));
+  const links=project.shortcuts.filter(s=>exe(s.path));
+  const desktop=links.filter(s=>s.location==='desktop');
+  const link=(desktop.length?desktop:links).find(s=>eligible(s.path));
+  if(link) return {name:link.name,checked:true};
+  if(desktop.length) return null;
+  const fallback=project.autoupdate.executable;
+  if(eligible(fallback) || (!links.length && !fallback && [...active].filter(eligible).length===1))
+    return {name:project.app.name,checked:true};
+  return null;
 }
 function needsBuildConsent(modules=selection()) {
   // Older hosts cannot rule out a build. Only an explicit negative skips consent.
@@ -375,7 +401,7 @@ function windowControls() {
     <div class="window-actions" role="group" aria-label="${en?'Window controls':'창 제어'}">
       ${button('window-minimize','minus','',en?'Minimize':'최소화','',inPreview)}
       ${project.theme.resizable?button('window-maximize',glyph,'',label,'',inPreview):''}
-      ${button('window-close','close','',en?'Close':'닫기')}
+      ${button('window-close','close','',en?'Close':'닫기','',wiz.finishing)}
     </div>
   </div>${grip}`;
 }
@@ -391,6 +417,8 @@ function wizard(index) {
   );
   const last = index === steps.length-1;
   const finish = step.kind==='finish' || wiz.done;
+  const shortcut = finish && (host.mode==='studio' && !preview ? previewShortcut() : wiz.desktopShortcut);
+  const shortcutFailed=shortcut && wiz.error;
   const installing = step.kind==='install';
   const layout = Object.hasOwn(layouts,theme.layout) ? theme.layout : 'sidebar';
   const poster=layout==='poster';
@@ -399,9 +427,9 @@ function wizard(index) {
   const guide=art==='ferris';
   const rustPalette=theme.accent.toUpperCase()===palette.accent && theme.sidebar.toUpperCase()===palette.sidebar;
   const committing=steps[index+1]?.kind==='install';
-  const next = committing && wiz.detection ? t(wiz.mode)
+  const next = shortcutFailed ? t('retry') : committing && wiz.detection ? t(wiz.mode)
     : step.next || t(finish?'done':committing?'setup':last?'close':'next');
-  const disabled = (step.kind==='license' && !wiz.acceptLicense)
+  const disabled = wiz.finishing || (step.kind==='license' && !wiz.acceptLicense)
     || (step.kind==='maintenance' && wiz.mode==='rollback' && !wiz.acceptRollback)
     || (step.kind==='components' && !selection().length) || (step.kind==='directory' && !wiz.directory.trim())
     || (step.kind==='review' && !wiz.allowBuild && needsBuildConsent());
@@ -432,11 +460,13 @@ function wizard(index) {
           ${!fixedPrompt&&step.kind!=='license'&&step.body?`<p>${h(insertVariables(step.body))}</p>`:''}
           ${wizardContents(step)}
           ${wiz.error?`<div class="wizard-error" role="alert">${h(wiz.error)}</div>`:''}
+          ${shortcutFailed?button('skip-shortcut','',t('skipShortcut'),t('skipShortcut'),'secondary'):''}
         </div>
         ${guide && layout!=='sidebar'?ferris():''}
       </section>
       <footer>
         ${!finish ? button('cancel','',t(preview?'exit':'cancel')) : ''}
+        ${shortcut?check('desktop-shortcut',`<span title="${h(shortcut.name)}">${t('desktopShortcut')}</span>`,shortcut.checked!==false,wiz.finishing):''}
         <div class="spacer"></div>
         ${!finish && index>0 && (!installing || wiz.error) ? button('previous','left',t('previous')) : ''}
         ${installing && wiz.error?button('retry','refresh',t('retry'),t('retry'),'primary'):
@@ -580,20 +610,22 @@ function startInstall() {
     wiz.percent=100;
     refreshWizard();
     const simulation=wiz;
-    setTimeout(()=>{ if(preview && wiz===simulation && wiz.running) finishInstall(); },950);
+    setTimeout(()=>{ if(preview && wiz===simulation && wiz.running) finishInstall(previewShortcut()); },950);
   } else {
     send('install',{directory:wiz.directory, modules:[...selectedIds()],
       acceptLicense:wiz.acceptLicense,allowBuild:wiz.allowBuild,mode:wiz.mode,accept_rollback:wiz.acceptRollback});
   }
 }
-function finishInstall() {
+function finishInstall(shortcut) {
   wiz.running=false;
   wiz.done=true;
+  wiz.desktopShortcut=shortcut;
   wiz.percent=100;
   goTo(Math.min(wiz.step+1,wiz.steps.length-1));
 }
 function wizardAction(key, arg, el) {
   switch(key) {
+    case 'skip-shortcut':
     case 'window-close':return closeWindow();
     case 'window-minimize':case 'window-maximize':
       if(host.mode==='wizard' && project.theme.chromeless && (key==='window-minimize'||project.theme.resizable)) send(key);
@@ -622,6 +654,9 @@ function wizardAction(key, arg, el) {
       $('#license-status').innerHTML=icon('check',15)+t(wiz.acceptLicense?'termsAccepted':'termsRead');
       $('[data-action=next]').disabled=!el.checked;
       break;
+    case 'desktop-shortcut':
+      if(wiz.done && wiz.desktopShortcut && !wiz.finishing) wiz.desktopShortcut.checked=el.checked;
+      break;
     case 'module': {
       if(wiz.mode==='repair') return;
       const id=project.modules[arg].id;
@@ -640,7 +675,7 @@ function wizardAction(key, arg, el) {
       if(wiz.probe && (!wiz.probe.result || applyDirectory())) return;
       if(termsChanged()) return;
       const next=wiz.steps[wiz.step+1];
-      if (!next || wiz.done) closeWindow();
+      if (!next || wiz.done) closeWindow(true);
       else if (next.kind==='install') startInstall();
       else goTo(wiz.step+1);
       break;
@@ -993,6 +1028,7 @@ function windowsSettings() {
       +field('requirements.tools','필요한 도구 (쉼표로 구분)','list','cargo, git')}</div>
     ${addRow('shortcuts','바로 가기',p=>field(p+'name','이름')+field(p+'path','설치된 파일')+
       field(p+'location','위치','select','',{desktop:'바탕 화면',start_menu:'시작 메뉴'}))}
+    <small>실행할 EXE를 찾으면 설치 완료 화면에서 바탕화면 아이콘 만들기가 기본으로 선택됩니다.</small>
     ${addRow('registry','레지스트리 · '+(isMachine()?'HKLM':'HKCU'),p=>field(p+'key','키','text','Software\\MyApp')+
       field(p+'name','이름')+field(p+'value','문자열 값')+field(p+'preserve','설정 유지','bool'))}
   </section>`;
@@ -1317,14 +1353,22 @@ function confirmDiscard(callback) {
   if(history[position]===saved && !$('input:invalid')) callback();
   else ask('변경 사항 버리기','<p>저장하지 않은 변경 사항이 사라집니다.</p>','버리기',callback);
 }
-function closeWindow() {
+function closeWindow(confirmShortcut=false) {
   if (preview) {
     preview=false;
     resetWizard();
     render();
   } else if(host.mode==='studio') confirmDiscard(()=>send('quit'));
   else if(wiz.running) ask(t('stop'),`<p>${t('stopQuestion')}</p>`,t('stop'),()=>send('cancel'));
-  else send('quit');
+  else if(wiz.done && wiz.desktopShortcut) {
+    if(wiz.finishing) return;
+    // After a shortcut error only an explicit Retry may write again.
+    if(wiz.error && !confirmShortcut) return send('quit');
+    wiz.finishing=true;
+    wiz.error='';
+    refreshWizard();
+    send('finish',{desktopShortcut:wiz.desktopShortcut.checked!==false});
+  } else send('quit');
 }
 
 function snapshot() {
@@ -1814,12 +1858,19 @@ window.receive = data => {
     }
   } else if(data.type==='result') {
     if(data.action==='install') {
-      if(data.ok) finishInstall();
+      if(data.ok) finishInstall(data.data?.desktop_shortcut);
       else {
         wiz.running=false;
         wiz.error=data.message||t('error');
         refreshWizard();
       }
+    } else if(data.action==='finish' && host.mode==='wizard' && wiz.finishing) {
+      if(data.ok) return send('quit');
+      wiz.finishing=false;
+      wiz.error=[t('shortcutFailed'),data.message].filter(Boolean).join('\n');
+      refreshWizard();
+      $('[data-action=skip-shortcut]').scrollIntoView({block:'end'});
+      $('[data-action=desktop-shortcut]').focus({preventScroll:true});
     } else if(data.action==='detect') {
       detectionResult(data);
     } else if(data.action==='browse') {

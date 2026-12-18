@@ -1,5 +1,6 @@
 mod app_process;
 mod assets;
+mod desktop;
 mod driver;
 mod engine;
 mod eula;

@@ -1,8 +1,30 @@
 //! Per-user Windows integration. Keep changes reversible until the rest of the
 //! installation (including the receipt) has succeeded.
 
+#[cfg(all(windows, test))]
+pub use platform::desktop_at as test_desktop;
 #[cfg(windows)]
-pub use platform::{apply, installed_location, known_folder};
+pub use platform::{Undo, apply, installed_location, known_folder};
+
+/// Apply the finish-page choice without rewriting Start menu shortcuts,
+/// registry settings or the uninstall entry. Commit after saving the choice.
+#[cfg(windows)]
+pub fn desktop(
+    directory: &std::path::Path,
+    old: &crate::model::Project,
+    desired: &[crate::model::Shortcut],
+) -> anyhow::Result<Undo> {
+    if desired.is_empty() && !old.shortcuts.iter().any(crate::desktop::is_launcher) {
+        return Ok(Undo::default());
+    }
+    platform::desktop_at(
+        directory,
+        old,
+        desired,
+        &known_folder(windows::Win32::UI::Shell::FOLDERID_Desktop)?,
+        platform::HASHES,
+    )
+}
 
 #[cfg(not(windows))]
 pub fn installed_location(_: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
@@ -38,7 +60,7 @@ pub fn apply(
 mod platform {
     use crate::{
         engine::Operation,
-        model::{Project, id_ok, reject_link, relative, under},
+        model::{Project, Shortcut, id_ok, reject_link, relative, under},
         transaction::Changes,
     };
     use anyhow::{Context, Result, bail, ensure};
@@ -78,7 +100,7 @@ mod platform {
     }
 
     const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
-    const HASHES: &str = r"Software\RSInstaller\ShortcutHashes";
+    pub(super) const HASHES: &str = r"Software\RSInstaller\ShortcutHashes";
 
     fn hkcu() -> RegKey {
         RegKey::predef(HKEY_CURRENT_USER)
@@ -381,15 +403,15 @@ mod platform {
 
     type Links = BTreeMap<String, (PathBuf, PathBuf)>;
 
-    fn links(
-        project: Option<&Project>,
+    fn links<'a>(
+        shortcuts: impl IntoIterator<Item = &'a Shortcut>,
         directory: &Path,
-        com: &Apartment,
+        resolve: impl Fn(&str) -> Result<PathBuf>,
         check: bool,
     ) -> Result<Links> {
         let mut map = Links::new();
-        for link in project.into_iter().flat_map(|p| &p.shortcuts) {
-            let folder = com.folder(&link.location)?;
+        for link in shortcuts {
+            let folder = resolve(&link.location)?;
             let dest = folder.join(relative(&format!("{}.lnk", link.name), false)?);
             ensure!(dest.parent() == Some(&folder), "Invalid shortcut name");
             let target = under(directory, &link.path)?;
@@ -416,6 +438,39 @@ mod platform {
         Ok(format!("{:x}", hash.finalize()))
     }
 
+    fn link_owner(app: &str, directory: &Path) -> String {
+        format!("{app}\0{}", directory.to_string_lossy().to_lowercase())
+    }
+
+    pub fn desktop_at(
+        directory: &Path,
+        old: &Project,
+        desired: &[Shortcut],
+        folder: &Path,
+        hashes: &str,
+    ) -> Result<Undo> {
+        use crate::desktop::is_launcher;
+        ensure!(
+            desired.iter().all(is_launcher),
+            "Expected desktop launchers"
+        );
+        let current = old.shortcuts.iter().filter(|s| is_launcher(s));
+        let resolve = |_: &str| Ok(folder.to_owned());
+        let before = links(current, directory, resolve, false)?;
+        let after = links(desired, directory, resolve, true)?;
+        let mut undo = Undo::default();
+        update_links(
+            &mut undo,
+            &Apartment::open()?,
+            hashes,
+            &link_owner(&old.app.id, directory),
+            &before,
+            &after,
+            LinkMode::Finish,
+        )?;
+        Ok(undo)
+    }
+
     fn shortcuts(
         undo: &mut Undo,
         directory: &Path,
@@ -428,17 +483,45 @@ mod platform {
         }
         let app = &new.or(old).context("Missing shortcut owner")?.app.id;
         let com = Apartment::open()?;
-        let before = links(old, directory, &com, false)?;
-        let after = links(new, directory, &com, true)?;
+        let resolve = |location: &str| com.folder(location);
+        let before = links(
+            old.into_iter().flat_map(|p| &p.shortcuts),
+            directory,
+            resolve,
+            false,
+        )?;
+        let after = links(
+            new.into_iter().flat_map(|p| &p.shortcuts),
+            directory,
+            resolve,
+            true,
+        )?;
         update_links(
             undo,
             &com,
             HASHES,
-            &format!("{app}\0{}", directory.to_string_lossy().to_lowercase()),
+            &link_owner(app, directory),
             &before,
             &after,
-            op,
+            op.into(),
         )
+    }
+
+    #[derive(PartialEq, Eq)]
+    enum LinkMode {
+        Sync,
+        Repair,
+        Finish,
+    }
+
+    impl From<Operation> for LinkMode {
+        fn from(op: Operation) -> Self {
+            if op == Operation::Repair {
+                Self::Repair
+            } else {
+                Self::Sync
+            }
+        }
     }
 
     fn update_links(
@@ -448,7 +531,7 @@ mod platform {
         owner: &str,
         before: &Links,
         after: &Links,
-        op: Operation,
+        mode: LinkMode,
     ) -> Result<()> {
         for id in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             let previous = before.get(id);
@@ -457,13 +540,14 @@ mod platform {
             let exists = optional(dest.symlink_metadata())?.is_some();
             if exists {
                 reject_link(dest)?;
-                if op == Operation::Repair {
+                if mode == LinkMode::Repair || (mode == LinkMode::Finish && previous == next) {
                     ensure!(dest.is_file(), "Shortcut collision: {}", dest.display());
+                    // Keeping an existing launcher must not replace a user's
+                    // edits or silently adopt a modified shortcut as ours.
+                    continue;
                 }
             }
-            // Never recreate a present link or claim ownership of user edits
-            // by replacing its hash. Only brand-new links get a new hash.
-            if op == Operation::Repair && (exists || next.is_none()) {
+            if mode == LinkMode::Repair && next.is_none() {
                 continue;
             }
             let folder = dest.parent().context("No shortcut folder")?;
@@ -759,6 +843,91 @@ mod platform {
         }
 
         #[test]
+        fn finish_choice_owns_only_its_desktop_launchers() -> Result<()> {
+            use windows::Win32::System::Com::STGM_READ;
+
+            let root = tempfile::tempdir()?;
+            let key = TestKey::create(root.path())?;
+            let desktop = root.path().join("desktop");
+            let app = root.path().join("app");
+            let target = app.join("bin/program.exe");
+            let dest = desktop.join("앱.lnk");
+            fs::create_dir(&desktop)?;
+            fs::create_dir_all(target.parent().unwrap())?;
+            fs::write(&target, b"test executable")?;
+            let mut old: Project = serde_json::from_str(crate::project::TEMPLATE)?;
+            let launcher = Shortcut {
+                name: "앱".into(),
+                path: "bin/program.exe".into(),
+                location: "desktop".into(),
+            };
+            // Neither Start menu shortcuts nor desktop documents participate.
+            old.shortcuts = vec![
+                Shortcut {
+                    location: "start_menu".into(),
+                    ..launcher.clone()
+                },
+                Shortcut {
+                    name: "Manual".into(),
+                    path: "missing.pdf".into(),
+                    ..launcher.clone()
+                },
+            ];
+            let desired = std::slice::from_ref(&launcher);
+            let change = |old: &Project, desired: &[Shortcut]| {
+                crate::integration::test_desktop(&app, old, desired, &desktop, &key.0)
+            };
+            let hashes = || -> Result<u32> { Ok(hkcu().open_subkey(&key.0)?.query_info()?.values) };
+            assert!(change(&old, &old.shortcuts).is_err());
+            change(&old, &[])?.commit();
+            assert!(!dest.exists());
+            drop(change(&old, desired)?);
+            assert!(!dest.exists());
+            assert_eq!(hashes()?, 0);
+            change(&old, desired)?.commit();
+            assert_eq!(hashes()?, 1);
+            assert_eq!(fs::read_dir(&desktop)?.count(), 1);
+            let original = fs::read(&dest)?;
+            {
+                let _apartment = Apartment::open()?;
+                let mut path = [0u16; 1024];
+                // SAFETY: load the private test link without resolving or
+                // launching it. COM interfaces remain inside the apartment.
+                unsafe {
+                    let link: IShellLinkW =
+                        CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                    let persist: IPersistFile = link.cast()?;
+                    persist.Load(&HSTRING::from(dest.as_path()), STGM_READ)?;
+                    link.GetPath(&mut path, std::ptr::null_mut(), 0)?;
+                }
+                let end = path.iter().position(|u| *u == 0).unwrap();
+                let actual = PathBuf::from(String::from_utf16(&path[..end])?);
+                assert_eq!(actual.canonicalize()?, target.canonicalize()?);
+            }
+            let mut installed = old.clone();
+            installed.shortcuts.push(launcher.clone());
+            drop(change(&installed, &[])?);
+            assert_eq!(fs::read(&dest)?, original);
+            assert_eq!(hashes()?, 1);
+            change(&installed, &[])?.commit();
+            assert!(!dest.exists());
+            assert_eq!(hashes()?, 0);
+
+            change(&old, desired)?.commit();
+            fs::write(&dest, b"user edit")?;
+            change(&installed, desired)?.commit();
+            assert_eq!(fs::read(&dest)?, b"user edit");
+            change(&installed, &[])?.commit();
+            assert_eq!(fs::read(&dest)?, b"user edit");
+            assert_eq!(hashes()?, 0);
+            // A fresh installation cannot claim the remaining user file.
+            assert!(change(&old, desired).is_err());
+            assert_eq!(fs::read(&dest)?, b"user edit");
+            assert_eq!(hashes()?, 0);
+            Ok(())
+        }
+
+        #[test]
         fn shell_link_rollback_and_modified_file() -> Result<()> {
             let root = tempfile::tempdir()?;
             let key = TestKey::create(root.path())?;
@@ -770,7 +939,7 @@ mod platform {
             let empty = Links::new();
             let change = |before: &Links, after: &Links, op: Operation| -> Result<Undo> {
                 let mut undo = Undo::default();
-                update_links(&mut undo, &com, &key.0, "test", before, after, op)?;
+                update_links(&mut undo, &com, &key.0, "test", before, after, op.into())?;
                 Ok(undo)
             };
             drop(change(&empty, &desired, Operation::Install)?);

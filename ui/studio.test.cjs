@@ -1234,6 +1234,131 @@ async function run(browser) {
   await click('next');
   assert((await terms.innerText()).includes('D:\\Notes'));
   assert(!await agreement.isChecked() && await btn('next').isDisabled());
+
+  // The final choice is offered only after a successful install, and the
+  // host receives a boolean, never a name, a destination or an EXE path.
+  const desktop=btn('desktop-shortcut');
+  const shortcut={name:'RS Installer Studio',path:'rsi.exe',checked:true};
+  const shortcutInstaller=structuredClone(studioSetup);
+  shortcutInstaller.steps=shortcutInstaller.steps.filter(s=>['welcome','install','finish'].includes(s.kind));
+  const finishReply=ok=>receive({type:'result',action:'finish',ok,message:ok?'':'<unsafe> Shortcut collision.'});
+  const finishCount=()=>page.evaluate(()=>messages.filter(m=>m.action==='finish').length);
+  const completed=async (offer,project=shortcutInstaller)=>{
+    await init('wizard',{project,detection:fresh,directory:'C:\\Programs\\'+project.app.install_dir});
+    assert.equal(await desktop.count(),0);
+    await advance(project.steps.findIndex(s=>s.kind==='install'));
+    assert.equal((await last()).action,'install');
+    assert.equal(await desktop.count(),0);
+    await receive({type:'result',action:'install',ok:true,data:{desktop_shortcut:offer}});
+  };
+  await page.setViewportSize({width:820,height:540});
+  await completed(shortcut,studioSetup);
+  assert(await page.getByRole('checkbox',{name:'바탕화면에 실행 아이콘 만들기'}).isChecked());
+  await screenshot('desktop-shortcut');
+  await click('next');
+  assert.deepEqual(await last(),{action:'finish',desktopShortcut:true});
+  assert(await desktop.isDisabled() && await btn('next').isDisabled() && await btn('window-close').isDisabled());
+  await receive({type:'close'});
+  await page.keyboard.press('Escape');
+  assert.equal(await finishCount(),1);
+  await finishReply(false);
+  assert.match(await page.locator('.wizard-error').textContent(),/설치는 완료.*\n<unsafe>/);
+  assert.equal(await page.locator('unsafe').count(),0);
+  assert.equal(await btn('next').textContent(),'다시 시도');
+  assert.equal(await btn('skip-shortcut').textContent(),'바로가기 설정 건너뛰기');
+  await screenshot('desktop-shortcut-retry');
+  assert(await desktop.isChecked() && await desktop.isEnabled() && await btn('next').isEnabled());
+  await click('next');
+  assert.equal(await finishCount(),2);
+  assert.equal(await btn('skip-shortcut').count(),0);
+  await finishReply(false);
+  await desktop.uncheck();
+  await click('next');
+  assert.deepEqual(await last(),{action:'finish',desktopShortcut:false});
+  await finishReply(true);
+  assert.deepEqual(await last(),{action:'quit'});
+  await completed(null);
+  assert.equal(await desktop.count(),0);
+  await click('next');
+  assert.deepEqual(await last(),{action:'quit'});
+
+  // The final choice remains reachable even if custom finish text scrolls.
+  const finishEn={...shortcutInstaller,wizard_language:'en',package_format:'msi',
+    steps:english.steps.filter(s=>['welcome','install','finish'].includes(s.kind))};
+  finishEn.steps.at(-1).body='Long finish message. '.repeat(100);
+  await page.setViewportSize({width:680,height:470});
+  await completed({...shortcut,checked:false},finishEn);
+  assert(!await page.getByRole('checkbox',{name:'Create a desktop shortcut'}).isChecked());
+  assert(await desktop.evaluate(box=>{
+    const rect=box.closest('label').getBoundingClientRect();
+    return rect.bottom<=innerHeight && rect.right<=document.querySelector('[data-action=next]').getBoundingClientRect().left;
+  }));
+  await desktop.check();
+  await receive({type:'close'});
+  assert.deepEqual(await last(),{action:'finish',desktopShortcut:true});
+  await finishReply(true);
+  assert.deepEqual(await last(),{action:'quit'});
+  await completed(shortcut);
+  await desktop.uncheck();
+  await click('window-close');
+  assert.deepEqual(await last(),{action:'finish',desktopShortcut:false});
+  await finishReply(true);
+  assert.deepEqual(await last(),{action:'quit'});
+
+  // Even clearing the checkbox can fail (e.g. a stale receipt). After
+  // either error, all exit routes must close without retrying any writes.
+  for(const exit of ['skip-shortcut','window-close','escape','native-close']){
+    const skip=exit==='skip-shortcut';
+    await completed({...shortcut,checked:!skip},skip?finishEn:shortcutInstaller);
+    await click('next');
+    assert.deepEqual(await last(),{action:'finish',desktopShortcut:!skip});
+    await finishReply(false);
+    const before=await finishCount();
+    if(skip){
+      assert.equal(await btn('next').textContent(),'Retry');
+      assert.equal(await btn('skip-shortcut').textContent(),'Skip shortcut');
+      assert(await btn('skip-shortcut').evaluate(btn=>{
+        const rect=btn.getBoundingClientRect();
+        return rect.top>=0 && rect.bottom<=document.querySelector('.wizard footer').getBoundingClientRect().top;
+      }));
+      await screenshot('desktop-shortcut-skip');
+    }
+    if(exit==='escape') await page.keyboard.press('Escape');
+    else if(exit==='native-close') await receive({type:'close'});
+    else await click(exit);
+    assert.deepEqual(await last(),{action:'quit'});
+    assert.equal(await finishCount(),before);
+  }
+
+  // A design canvas and a simulation can preview the choice without
+  // changing the project or touching the desktop.
+  await page.setViewportSize({width:1376,height:860});
+  const beforePreview=await page.evaluate(()=>messages.length);
+  const sample=structuredClone(project);
+  sample.steps=shortcutInstaller.steps;
+  sample.modules[0].target='bin/App.EXE';
+  await init('studio',{project:sample});
+  await click('choose:2');
+  assert(await desktop.isChecked());
+  await click('preview');
+  await click('next');
+  await desktop.waitFor();
+  await desktop.uncheck();
+  await click('next');
+  assert.equal(await page.evaluate(()=>messages.length),beforePreview);
+  assert(await desktop.isChecked());
+  assert.equal(await page.locator('#dirty').textContent(),'');
+  for(const extra of [{services:[{path:'Bin\\app.exe'}]}, {settings:{files:['bin/app.exe']}},
+    {modules:[...sample.modules,{...sample.modules[0],target:'second.exe',id:'second'}]},
+    {modules:[...sample.modules,{...sample.modules[0],target:'other.exe',id:'other',selected:false,required:false}],
+      shortcuts:[{name:'Optional',path:'other.exe',location:'desktop'}]}]){
+    await init('studio',{project:{...sample,...extra}});
+    await click('choose:2');
+    assert.equal(await desktop.count(),0);
+  }
+  await init('studio',{project:shortcutInstaller});
+  await click('choose:2');
+  assert(await desktop.isChecked());
   assert.deepEqual(errors,[]);
 }
 

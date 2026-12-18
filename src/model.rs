@@ -83,6 +83,12 @@ pub struct Project {
     #[serde(default = "korean")]
     #[schemars(schema_with = "language_schema")]
     pub wizard_language: String,
+    /// Optional additional languages for the signed installer wizard.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::localization::Localization::is_default"
+    )]
+    pub localization: crate::localization::Localization,
     pub app: App,
     /// Optional project-relative ICO or PNG. An empty value uses the app EXE.
     #[serde(default)]
@@ -412,6 +418,7 @@ impl Project {
             matches!(self.wizard_language.as_str(), "ko" | "en"),
             "wizard_language must be ko or en"
         );
+        crate::localization::validate(self)?;
         ensure!(self.format == 1, "지원하지 않는 프로젝트 버전");
         ensure!(
             id_ok(&self.app.id),

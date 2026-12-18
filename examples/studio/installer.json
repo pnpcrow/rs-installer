@@ -2,10 +2,41 @@
   "format": 1,
   "autoupdate": { "executable": "rsi.exe" },
   "wizard_language": "ko",
+  "localization": {
+    "auto_detect": true,
+    "show_selector": true,
+    "translations": {
+      "en": {
+        "name": "English",
+        "base": "en",
+        "strings": {
+          "step.welcome.title": "{name}",
+          "app.description": "Design Windows installers in Studio or from the command line. Build and sign both EXE and MSI packages.",
+          "step.welcome.body": "{description}\n\nThe editor requires Microsoft Edge WebView2.",
+          "step.components.title": "Choose components",
+          "step.components.body": "Select the components to install. Required components are included automatically.",
+          "step.directory.title": "Choose installation folder",
+          "step.directory.body": "Select a destination for {name}.",
+          "step.review.title": "Ready to install",
+          "step.review.body": "Check the destination and selected components.",
+          "step.review.next": "Install",
+          "step.install.title": "Installing {name}",
+          "step.install.body": "Preparing the installation files.",
+          "step.finish.title": "Installation complete",
+          "step.finish.body": "Open {name} from the Start menu or run rsi.exe in the installation folder.\n\n{directory}",
+          "step.finish.next": "Close",
+          "module.core.name": "Studio and CLI",
+          "module.core.description": "Edit projects, build and sign packages, and manage installations",
+          "module.guide.name": "User guide",
+          "module.guide.description": "CLI reference, OTA configuration and code signing"
+        }
+      }
+    }
+  },
   "app": {
     "id": "dev.pnpcrow.rs-installer",
     "name": "RS Installer Studio",
-    "version": "0.10.1",
+    "version": "0.11.0",
     "publisher": "pnpcrow",
     "description": "그래픽 편집기와 명령줄 도구로 설치 프로젝트를 만들고 서명된 Windows 설치 파일을 빌드하세요.",
     "install_dir": "RS Installer Studio"

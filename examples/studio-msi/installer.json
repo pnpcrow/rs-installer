@@ -3,10 +3,30 @@
   "package_format": "msi",
   "scope": "user",
   "wizard_language": "ko",
+  "localization": {
+    "auto_detect": true,
+    "show_selector": true,
+    "translations": {
+      "en": {
+        "name": "English",
+        "base": "en",
+        "strings": {
+          "step.welcome.title": "{name}",
+          "app.description": "Build and distribute Windows installers using Studio or the command line.",
+          "step.install.title": "Installing {name}",
+          "step.finish.title": "Installation complete",
+          "module.core.name": "Studio and CLI",
+          "module.core.description": "Project editor and tools to build and sign installers",
+          "module.guide.name": "User guide",
+          "module.guide.description": "CLI reference, OTA configuration and code signing"
+        }
+      }
+    }
+  },
   "app": {
     "id": "dev.pnpcrow.rs-studio-msi",
     "name": "RS Installer Studio MSI",
-    "version": "0.10.1",
+    "version": "0.11.0",
     "publisher": "pnpcrow",
     "description": "그래픽 편집기와 명령줄 도구로 Windows 설치 프로젝트를 만들고 배포합니다.",
     "install_dir": "RS Installer Studio MSI"

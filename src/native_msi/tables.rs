@@ -1,6 +1,8 @@
 //! Windows Installer database tables. Schema descriptors use Windows Installer's
 //! IDT type notation (upper-case = nullable) with * marking a primary key.
-use super::{CAB, Entry, PRODUCT_ICON, family, guid, identifier, key, product};
+use super::{
+    CAB, Entry, LANGUAGE_VALUE, PRODUCT_ICON, family, guid, identifier, key, product, product_key,
+};
 use crate::model::{Project, Scope, ServiceAccount, ServiceStart, relative};
 use V::Null as N;
 use anyhow::{Context, Result, ensure};
@@ -213,6 +215,7 @@ pub(super) fn populate(
     let mut table = |t: &str, s: &str, r: Rows| define(db, cp, t, s, r);
     let app = &p.app;
     let machine = p.scope == Scope::Machine;
+    let remember_language = !managed && !p.localization.translations.is_empty();
     ensure!(
         !managed || !machine,
         "managed MSI payloads require user scope"
@@ -228,6 +231,9 @@ pub(super) fn populate(
     }
     if managed {
         secure.push_str(";RSI_ENGINE;RSI_ALLOW_BUILD");
+    }
+    if remember_language {
+        secure.push_str(";RSI_LANGUAGE");
     }
     let mut props = vec![
         row!["ProductName", app.name.as_str()],
@@ -252,6 +258,9 @@ pub(super) fn populate(
     if machine {
         props.push(row!["ALLUSERS", "1"]);
     }
+    if remember_language {
+        props.push(row!["RSI_SAVED_LANGUAGE", p.wizard_language.as_str()]);
+    }
     if !p.register_uninstaller {
         props.push(row!["ARPSYSTEMCOMPONENT", "1"]);
     }
@@ -270,6 +279,16 @@ pub(super) fn populate(
         ],
         row!["RsiLocation", 51, "ARPINSTALLLOCATION", location.clone()],
     ];
+    if remember_language {
+        // AppSearch recovers the old value for direct MSI repairs. A wizard
+        // selection takes precedence after the search and before costing.
+        actions.push(row![
+            "RsiSetLanguage",
+            51,
+            "RSI_SAVED_LANGUAGE",
+            "[RSI_LANGUAGE]"
+        ]);
+    }
     if managed {
         // Immediate, impersonated and before InstallInitialize. The Rust engine
         // must never start another MSI transaction from this execute action.
@@ -464,7 +483,7 @@ pub(super) fn populate(
             registry.push(row![
                 fid.clone(),
                 if machine { 2 } else { 1 },
-                format!(r"Software\RSInstaller\Products\{upgrade}"),
+                product_key(p),
                 fid.clone(),
                 "1",
                 cid.clone()
@@ -516,11 +535,39 @@ pub(super) fn populate(
     let mut controls = Rows::new();
     let mut search = Rows::new();
     let mut locator = Rows::new();
+    if remember_language {
+        let root = if machine { 2 } else { 1 };
+        search.push(row!["RSI_SAVED_LANGUAGE", "SigRsiLanguage"]);
+        locator.push(row![
+            "SigRsiLanguage",
+            root,
+            product_key(p),
+            LANGUAGE_VALUE,
+            18
+        ]);
+        registry.push(row![
+            "RsiLanguage",
+            root,
+            product_key(p),
+            LANGUAGE_VALUE,
+            "[RSI_SAVED_LANGUAGE]",
+            "CRsiLanguage"
+        ]);
+        components.push(row![
+            "CRsiLanguage",
+            Uuid::new_v5(&family(p), b"RsiLanguage"),
+            dirs.root,
+            260,
+            N,
+            "RsiLanguage"
+        ]);
+        associations.insert(("RsiBase".into(), "CRsiLanguage".into()));
+    }
     if !machine {
         // The base component owns the saved location. AppSearch overrides an
         // initial directory property during maintenance, even if the directory
         // itself disappeared. MSI removes the marker with the final product.
-        let reg = format!(r"Software\RSInstaller\Products\{upgrade}");
+        let reg = product_key(p);
         search.push(row![dirs.root, "SigRsiDir"]);
         locator.push(row!["SigRsiDir", 1, reg.clone(), "InstallLocation", 18]);
         let mut marker = |feature: &str, name: &str, value: &str| {
@@ -654,7 +701,8 @@ pub(super) fn populate(
         "*Condition:s255 Description:l255",
         conditions,
     )?;
-    if !search.is_empty() {
+    let use_app_search = !search.is_empty();
+    if use_app_search {
         // AppSearch queries this table even for raw registry values, which
         // explicitly must NOT have matching file signature records.
         table(
@@ -762,8 +810,11 @@ pub(super) fn populate(
     if managed {
         seq.push(("RsiApply", 1450));
     }
-    if !machine || !p.services.is_empty() {
+    if use_app_search {
         seq.push(("AppSearch", 50));
+    }
+    if remember_language {
+        seq.push(("RsiSetLanguage", 51));
     }
     if !p.services.is_empty() {
         seq.extend([
@@ -782,6 +833,7 @@ pub(super) fn populate(
                 let condition = match action {
                     "MigrateFeatureStates" => V::from("NOT Preselected"),
                     "RsiApply" => V::from("NOT RSI_ENGINE AND NOT UPGRADINGPRODUCTCODE"),
+                    "RsiSetLanguage" => V::from("RSI_LANGUAGE"),
                     _ => N,
                 };
                 row![action, condition, num]

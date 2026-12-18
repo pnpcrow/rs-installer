@@ -12,6 +12,7 @@ Windows 10/11 x64에서 **EXE 또는 MSI 중 하나만** 설치하면 됩니다.
 
 ## 설치 프로젝트에서 할 수 있는 일
 
+- **[한 설치 파일에 여러 언어 담기](docs/languages.md)** · 새 설치는 Windows 표시 언어, 영어, 목록의 첫 언어 순으로 선택합니다. 첫 화면의 드롭다운에서 언어를 바꿀 수 있고 유지 관리 시 이전 선택을 기억합니다.
 - **선택한 모듈만 다운로드** · 언어 팩이나 대용량 자료를 [OTA 모듈](docs/remote.md)로 지정하면 설치 중에 필요한 파일만 받고 SHA-256을 확인합니다.
 - **설치 PC에서 소스 빌드** · 사용자 동의를 받은 뒤 검증한 소스 ZIP을 빌드하고 지정한 결과물만 설치합니다.
 - **다운로드 서버 검증** · v0.9.0부터 OTA 파일과 소스 ZIP은 로컬 테스트를 포함해 HTTPS로만 받습니다. 기본적으로 Windows 인증서 저장소를 사용하며 모듈별로 [서버 인증서 또는 사설 CA 인증서](docs/remote.md#https-인증서-내장)를 지정해 EXE와 MSI에 넣을 수도 있습니다.
@@ -43,7 +44,7 @@ $rsi = (Resolve-Path .\target\release\rsi.exe).Path
 2. Studio에서 게시자와 버전을 입력하고, 모듈과 설치 단계를 편집합니다. 왼쪽 목록에서 단계를 끌어 순서를 바꿀 수 있습니다. 테마, 문구, 버튼, 스크립트를 수정한 뒤 미리 보기에서 흐름을 확인합니다.
 3. **검증** 후 **빌드**를 누르면 `demo\dist`에 `dev.example.notes-1.0.0-setup.exe`와 `dev.example.notes-1.0.0-user.msi`가 생성됩니다. CLI에서는 `rsi build .\demo --both`를 사용합니다. 한 형식만 필요하면 Studio의 동시 빌드를 해제하거나 CLI에서 `--both`를 생략합니다.
 
-`rsi.exe`를 더블클릭하면 현재 폴더의 프로젝트를 열거나 `%LOCALAPPDATA%\RSInstaller\Projects\MyApp`에 시작용 프로젝트를 준비합니다. 영어 프로젝트는 `init`에 `--language en`을 추가합니다. 문구는 프로젝트에 저장되므로 언어 설정을 바꿔도 작성한 본문은 그대로 유지됩니다.
+`rsi.exe`를 더블클릭하면 현재 폴더의 프로젝트를 열거나 `%LOCALAPPDATA%\RSInstaller\Projects\MyApp`에 시작용 프로젝트를 준비합니다. 영어 원문으로 시작하려면 `init`에 `--language en`을 추가합니다. 한글 프로젝트에 영어를 추가하려면 **다국어 → + → English**를 선택하고 **기본 문구 채우기**로 시작하세요.
 
 ## Windows Installer 패키지 만들기
 

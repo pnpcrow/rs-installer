@@ -477,13 +477,24 @@ fn studio_release_frames() -> Result<()> {
     let exe = folder.join(format!("{stem}-setup.exe"));
     let msi = folder.join(format!("{stem}-user.msi"));
     let root = tempfile::tempdir()?;
-    let frame = compare_pair(
-        &exe,
-        &msi,
-        root.path(),
-        &mut Desktop::new()?,
-        "RS Installer Studio 설치",
-    )?;
+    // The signed Studio installer now chooses its initial language from
+    // the existing installation or the user's Windows display language.
+    let plan = Command::new(env!("CARGO_BIN_EXE_rsi"))
+        .arg("plan")
+        .arg(&exe)
+        .output()?;
+    ensure!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&plan.stdout)?;
+    let title = match plan["language"].as_str() {
+        Some("ko") => "RS Installer Studio 설치",
+        Some("en") => "RS Installer Studio Setup",
+        other => anyhow::bail!("Unexpected Studio wizard language {other:?}"),
+    };
+    let frame = compare_pair(&exe, &msi, root.path(), &mut Desktop::new()?, title)?;
     eprintln!("EXE and MSI release wizard: {frame:?}");
     Ok(())
 }

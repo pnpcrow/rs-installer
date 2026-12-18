@@ -609,3 +609,100 @@ dialog>details {margin-bottom:13px}
   .wizard h1 {font-size:23px}
   .wizard>aside {padding:22px}
 }
+
+/* The first screen reserves only horizontal space for the native picker. */
+.wizard-main:has(.wizard-language) {grid-template-columns:minmax(0,1fr)}
+.wizard-language {position:relative;flex:0 0 106px}
+.wizard-language select {
+  position:absolute;top:-15px;left:0;height:30px;appearance:none;padding:0 22px 0 29px;
+  border:1px solid var(--line);border-radius:min(8px,var(--radius));text-overflow:ellipsis;
+  color:var(--foreground);background:var(--background);font:600 12px var(--family),"Segoe UI",sans-serif
+}
+.wizard-language select:hover {border-color:var(--accent)}
+.wizard-language select:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+.wizard-language>.i {position:absolute;top:0;transform:translateY(-50%);pointer-events:none;color:var(--muted);z-index:1}
+.wizard-language>.i:first-child {left:9px}
+.wizard-language>.i:last-child {right:7px}
+.wizard.poster header:has(.wizard-language) {gap:8px}
+.wizard.poster header:has(.wizard-language) .poster-brand span {font-size:13px}
+.wizard.poster header:has(.wizard-language)>span {font-size:12px;letter-spacing:0}
+@media(max-width:790px) {
+  .wizard.poster header:has(.wizard-language) {gap:6px}
+  .wizard.poster header:has(.wizard-language) div {display:none}
+  .wizard.poster header:has(.wizard-language) .poster-brand {margin-right:auto}
+  .wizard.poster header:has(.wizard-language) .poster-brand span {font-size:12px}
+  .wizard.poster header:has(.wizard-language)>span {font-size:11px;letter-spacing:0}
+}
+@media(max-height:480px) {
+  .wizard.poster:has(.wizard-language) header {padding:13px 0 7px}
+  .wizard.poster:has(.wizard-language) footer {padding:10px 0}
+  .wizard.poster:has(.wizard-language) section {padding:6px 0}
+  .wizard.poster:has(.wizard-language) section>div:has(.publisher) {gap:10px}
+  .wizard.poster:has(.wizard-language) section p {font-size:13px;line-height:1.55}
+  .wizard.poster:has(.wizard-language) .publisher {padding:8px 12px}
+  .wizard.poster:has(.wizard-language) section>div:has(.mode-options) {gap:6px;font-size:12px;line-height:1.35}
+  .wizard.poster:has(.wizard-language) section h1 {font-size:19px;line-height:1.25}
+  .wizard.poster:has(.wizard-language) .detected {row-gap:2px;font-size:12px}
+  .wizard.poster:has(.wizard-language) :is(.mode-options label,.rollback-warning) {padding:5px 8px;gap:7px;font-size:12px}
+}
+
+/* The translation editor shares Studio's palette and stays separate from the wizard. */
+.language-nav .actions {flex:none}
+.language-nav .actions button {width:100%;justify-content:flex-start}
+.language-source,.language-flags {display:grid;gap:9px;padding:16px 18px;flex:none}
+.language-source {padding-top:6px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.language-source strong {display:flex;gap:9px;align-items:center}
+.language-flags {border-top:1px solid var(--line);font-size:12px;color:var(--label)}
+.language-flags small {line-height:1.65}
+.language-flags button {font-size:12px;margin-bottom:3px}
+.translation-fill {padding-left:20px;line-height:1.8;color:var(--label);max-height:32vh;overflow:auto}
+.language-nav code,.translation-editor code {font-size:12px;color:var(--dim);font-weight:400}
+.language-empty {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+  text-align:center;padding:30px}
+.language-empty>.i {color:var(--studio-highlight);margin-bottom:6px}
+.language-empty p {color:var(--dim);line-height:1.8;margin-bottom:8px}
+.language-dialog {display:grid;gap:14px}
+.translation-editor {flex:1;min-width:0;display:flex;flex-direction:column;--gutter:clamp(14px,2vw,32px)}
+.language-toolbar,.translation-tools {display:flex;gap:9px;align-items:center;padding:18px var(--gutter) 14px}
+.language-toolbar h2 {font-size:19px}
+.language-toolbar h2,.language-toolbar code,.translation-columns b {white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.language-toolbar button {flex:none}
+.language-toolbar .outline {font-size:12px}
+.language-toolbar .square {margin-right:-6px}
+.translation-tools {padding-top:0}
+.translation-tools select {width:150px}
+.translation-tools input[type=search] {max-width:310px;flex:1;min-width:85px}
+.translation-tools .checkbox {padding-left:5px;font-size:12px;color:var(--label)}
+#translation-count {font-size:12px;color:var(--studio-highlight);font-variant-numeric:tabular-nums}
+.translation-columns,.translation-row {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gutter);
+  padding:12px var(--gutter) 15px;border-bottom:1px solid var(--line)}
+.translation-columns {padding-block:10px;background:var(--surface);border-top:1px solid var(--line);
+  font-size:12px;color:var(--label)}
+.translation-list {scrollbar-gutter:stable}
+.translation-row:focus-within {background:var(--surface)}
+.translation-caption {display:flex;gap:10px;align-items:center;min-height:25px;margin-bottom:4px}
+.translation-caption strong {font-size:12px;color:var(--label)}
+.translation-caption code {font-size:11px}
+.translation-caption .missing {color:var(--studio-highlight)}
+.translation-caption button {margin-left:auto;color:var(--studio-highlight);height:25px;font-size:12px}
+.translation-original {white-space:pre-wrap;line-height:1.65;user-select:text;overflow:auto;max-height:210px;
+  padding-block:7px}
+.translation-original:empty::before {content:'원문 없음';color:var(--dim);font-size:12px}
+.translation-row textarea {background:var(--field-bg);display:block;min-height:36px;line-height:1.65;
+  field-sizing:content;max-height:45vh}
+.translation-row [data-translation="step.license.body"] {min-height:180px}
+.translation-help {padding:10px var(--gutter);border-top:1px solid var(--line)}
+#translation-empty {text-align:center;color:var(--dim);padding:40px}
+.studio .rail {overflow-y:auto}
+.studio .rail button {flex:none}
+@media (max-width:1000px) {
+  .language-toolbar,.translation-tools {gap:6px}
+  .language-toolbar .outline {padding:0 7px}
+  .translation-tools select {width:125px}
+  .translation-tools .spacer {display:none}
+}
+@media (max-height:700px) {
+  .language-nav .nav-item {height:49px;margin-bottom:2px}
+  .language-source,.language-flags {gap:7px;padding:9px 14px}
+  .language-flags small {font-size:11px}
+}

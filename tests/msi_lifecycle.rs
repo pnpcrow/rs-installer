@@ -201,7 +201,22 @@ fn signed_user_msi_lifecycle() -> Result<()> {
             .arg("/shortcuts")
             .arg(shortcuts.to_string()),
     )?;
+    let manifest = root.join("installer.json");
+    let mut project: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    project["localization"] = json!({
+        "auto_detect":false,
+        "translations":{
+            "fr-CA":{"name":"Français (Canada)","base":"en","strings":{"module.core.name":"Fichiers requis"}},
+            "en":{"name":"English","base":"en","strings":{"step.welcome.title":"Welcome"}}
+        }
+    });
+    fs::write(&manifest, serde_json::to_vec(&project)?)?;
     let first = Package::build(root)?;
+    let marker = format!(r"Software\RSInstaller\Products\{}", first.family);
+    let saved_language = || {
+        hkcu.open_subkey(&marker)?
+            .get_value::<String, _>("WizardLanguage")
+    };
     fs::write(root.join("payload/README.txt"), "second release")?;
     fs::write(root.join("payload/settings.ini"), "default v2")?;
     fs::remove_file(root.join("payload/obsolete.txt"))?;
@@ -212,6 +227,9 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     invoke(rsi("set", root).args(["/app/version", r#""0.9.0""#]))?;
     invoke(rsi("set", root).args(["/settings/files", "[]"]))?;
     invoke(rsi("set", root).args(["/registry/3/preserve", "false"]))?;
+    let mut project: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    project.as_object_mut().unwrap().remove("localization");
+    fs::write(&manifest, serde_json::to_vec(&project)?)?;
     let legacy = Package::build(root)?;
     let other = root.join("other-key");
     invoke(rsi("init", &other).args(["--package-format", "msi", "--id", &id, "--name", &id]))?;
@@ -227,10 +245,25 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     let extra = dir.join("extra.txt");
     let setting = dir.join("settings.ini");
     // Explicit selection must override a default-on feature, including in maintenance mode.
-    assert_eq!(first.plan()?["action"], "install");
-    first
-        .install(&["--modules", "core"], "install")
+    let plan = first.plan()?;
+    assert_eq!(plan["action"], "install");
+    assert_eq!(plan["language"], "ko");
+    let result = first
+        .install(&["--modules", "core", "--language", "fr-CA"], "install")
         .context("first installation")?;
+    assert_eq!(result["language"], "fr-CA");
+    assert_eq!(saved_language()?, "fr-CA");
+    assert_eq!(first.plan()?["language"], "fr-CA");
+    // A Windows Installer repair may run without the wizard or rsi.exe.
+    assert!(
+        msiexec()
+            .arg("/i")
+            .arg(&first.path)
+            .args(["REINSTALL=RsiBase", "REINSTALLMODE=pums"])
+            .status()?
+            .success()
+    );
+    assert_eq!(saved_language()?, "fr-CA");
     let alternate = root.join("other-location");
     first.reject_move(&alternate, "repair")?;
     first.reject_move(&alternate, "reinstall")?;
@@ -301,7 +334,9 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     fs::write(&extra, "damaged")?;
     prefs()?.set_value("Label", &"local change")?;
     prefs()?.delete_value("Path")?;
-    invoke(&mut first.command("repair"))?;
+    assert_eq!(saved_language()?, "fr-CA");
+    invoke(first.command("repair").args(["--language", "en"]))?;
+    assert_eq!(saved_language()?, "en");
     assert_eq!(fs::read_to_string(&readme)?, "first release");
     assert_eq!(fs::read_to_string(&extra)?, "damaged");
     assert_eq!(read("Label")?, "local change");
@@ -317,8 +352,11 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     assert!(readme.is_file() && !extra.try_exists()?);
 
     // No explicit selection on upgrade: migrate the user's previous deselection.
-    assert_eq!(second.plan()?["action"], "update");
+    let plan = second.plan()?;
+    assert_eq!(plan["action"], "update");
+    assert_eq!(plan["language"], "en");
     second.install(&[], "update").context("major upgrade")?;
+    assert_eq!(saved_language()?, "en");
     check().context("settings after upgrade")?;
     assert_eq!(read("Version")?, "2.0.0");
     assert!(shortcut.is_file());
@@ -368,6 +406,7 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     first
         .install(&["--mode", "rollback", "--accept-rollback"], "rollback")
         .context("explicit rollback")?;
+    assert_eq!(saved_language()?, "en");
     check().context("settings after rollback")?;
     let incompatible = legacy
         .command("install")
@@ -381,6 +420,7 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     assert_eq!(fs::read_to_string(&readme)?, "first release");
     assert_eq!(product_state(&second.code), INSTALLSTATE_UNKNOWN);
     invoke(&mut first.command("uninstall"))?;
+    assert!(saved_language().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound));
     assert_eq!(product_state(&first.code), INSTALLSTATE_UNKNOWN);
     assert!(!readme.try_exists()? && !obsolete.try_exists()?);
     // Explicit native uninstall still removes MSI-managed defaults. It is a
@@ -394,6 +434,7 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     fs::write(&setting, "current user settings")?;
     prefs()?.set_value("Preference", &"custom")?;
     first.install(&[], "update")?;
+    assert_eq!(saved_language()?, "ko");
     check().context("settings newly protected during upgrade")?;
     invoke(&mut first.command("uninstall"))?;
     assert!(!dir.try_exists()? && !shortcut.try_exists()?);
@@ -413,11 +454,17 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
     let directory = root.join("한글 app folder");
     let mut p = invoke(rsi("init", root).args(["--id", &id, "--name", &id]))?["project"].take();
     p["settings"]["files"] = json!(["settings.ini"]);
+    p["localization"] = json!({
+        "auto_detect":false,
+        "translations":{"fr-CA":{"name":"Français (Canada)","base":"en","strings":{
+            "module.core.name":"Fichiers requis","ui.next":"Suivant"
+        }}}
+    });
     fs::write(root.join("installer.json"), serde_json::to_vec(&p)?)?;
     fs::write(root.join("payload/settings.ini"), "factory")?;
     fs::write(
         root.join("hooks.js"),
-        "function afterInstall(c){ writeFile('stamp',c.app.version); }",
+        "function afterInstall(c){ writeFile('stamp',c.app.version); writeFile('locale',c.language); }",
     )?;
     invoke(rsi("eula", root).arg("--standard"))?;
     let pair = |version: &str| -> Result<(Package, PathBuf)> {
@@ -461,9 +508,14 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
     assert!(!msiexec().arg("/i").arg(&one.path).status()?.success());
     assert!(!directory.exists());
     assert_eq!(
-        run(exe(&first).arg("--dir").arg(&directory))?["action"],
+        run(exe(&first)
+            .args(["--language", "fr-CA", "--dir"])
+            .arg(&directory))?["action"],
         "install"
     );
+    let locale = directory.join("locale");
+    assert_eq!(fs::read_to_string(&locale)?, "fr-CA");
+    assert_eq!(one.plan()?["language"], "fr-CA");
     assert_eq!(product_state(&one.code), INSTALLSTATE_DEFAULT);
     let alternate = root.join("other-location");
     one.reject_move(&alternate, "repair")?;
@@ -486,9 +538,11 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
         "reinstall"
     );
     assert_eq!(fs::read_to_string(&settings)?, "user");
+    assert_eq!(two.plan()?["language"], "fr-CA");
     two.install(&["--accept-license"], "update")?;
     assert_eq!(product_state(&one.code), INSTALLSTATE_UNKNOWN);
     assert_eq!(fs::read_to_string(&stamp)?, "2.0.0");
+    assert_eq!(fs::read_to_string(&locale)?, "fr-CA");
     assert_eq!(run(&mut exe(&second))?["action"], "repair");
     assert_eq!(one.plan()?["action"], "rollback");
     one.reject_move(&alternate, "rollback")?;
@@ -500,12 +554,13 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
     assert_eq!(product_state(&two.code), INSTALLSTATE_UNKNOWN);
     assert_eq!(fs::read_to_string(&settings)?, "user");
     assert_eq!(fs::read_to_string(&readme)?, "1.0.0");
+    assert_eq!(fs::read_to_string(&locale)?, "fr-CA");
     // Installed Apps invokes the cached database with REMOVE=ALL.
     ensure!(
         msiexec().args(["/x", &one.code]).status()?.success(),
         "ARP uninstall failed"
     );
-    assert!(!stamp.exists() && !readme.exists());
+    assert!(!stamp.exists() && !readme.exists() && !locale.exists());
     assert_eq!(product_state(&one.code), INSTALLSTATE_UNKNOWN);
     // A raw silent MSI still installs the payload and runs JavaScript.
     use std::os::windows::process::CommandExt;
@@ -520,6 +575,7 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
         "raw silent install failed"
     );
     assert_eq!(fs::read_to_string(stamp)?, "2.0.0");
+    assert_eq!(fs::read_to_string(locale)?, "ko");
     run(two.command("uninstall").arg("--dir").arg(&directory))?;
     assert_eq!(product_state(&two.code), INSTALLSTATE_UNKNOWN);
     Ok(())

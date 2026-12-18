@@ -63,6 +63,17 @@ pub fn init(root: &Path, id: &str, name: &str, language: &str) -> Result<SourceP
         None,
     )
 }
+pub fn language_template(language: &str) -> Result<Project> {
+    let mut p: Project = serde_json::from_str(TEMPLATE)?;
+    p.wizard_language = language.into();
+    if language == "en" {
+        p.app.description = "Choose the components and installation folder.".into();
+        p.modules[0].name = "Application".into();
+        p.modules[0].description = "Required application files".into();
+        p.steps = serde_json::from_str(include_str!("../templates/steps.en.json"))?;
+    }
+    Ok(p)
+}
 pub fn init_for(
     root: &Path,
     id: &str,
@@ -72,7 +83,7 @@ pub fn init_for(
     scope: Scope,
     theme_id: Option<&str>,
 ) -> Result<SourceProject> {
-    let mut p: Project = serde_json::from_str(TEMPLATE)?;
+    let mut p = language_template(language)?;
     if let Some(id) = theme_id {
         p.theme = themes()?
             .into_iter()
@@ -85,13 +96,6 @@ pub fn init_for(
     p.app.id = id.into();
     p.app.name = name.into();
     p.app.install_dir = name.into();
-    p.wizard_language = language.into();
-    if language == "en" {
-        p.app.description = "Choose the components and installation folder.".into();
-        p.modules[0].name = "Application".into();
-        p.modules[0].description = "Required application files".into();
-        p.steps = serde_json::from_str(include_str!("../templates/steps.en.json"))?;
-    }
     p.validate()?;
     fs::create_dir_all(root)?;
     for path in [MANIFEST, "payload", "hooks.js", ".rs-installer"] {

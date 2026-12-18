@@ -1,7 +1,11 @@
-use super::{CAB, PROJECT_STREAM, desktop, family, guid, product, state, tables::feature};
+use super::{
+    CAB, LOCALIZATION_STREAM, MAX_MANIFEST_BYTES, PROJECT_STREAM, desktop, family, guid, product,
+    state, tables::feature,
+};
 use crate::{
     driver,
     engine::{Operation, Options, select_operation},
+    localization,
     model::{PackageFormat, Project, Scope, relative},
     package,
     project::SourceProject,
@@ -61,10 +65,23 @@ pub fn read(path: &Path) -> Result<Verified> {
     );
     let mut data = Vec::new();
     db.read_stream(PROJECT_STREAM)?
-        .take(8 * 1024 * 1024 + 1)
+        .take(MAX_MANIFEST_BYTES as u64 + 1)
         .read_to_end(&mut data)?;
-    ensure!(data.len() <= 8 * 1024 * 1024, "oversized MSI manifest");
-    let project: Project = serde_json::from_slice(&data)?;
+    ensure!(data.len() <= MAX_MANIFEST_BYTES, "oversized MSI manifest");
+    let mut project: Project = serde_json::from_slice(&data)?;
+    if db.has_stream(LOCALIZATION_STREAM) {
+        ensure!(
+            project.localization.is_default(),
+            "duplicate MSI localization"
+        );
+        let remaining = MAX_MANIFEST_BYTES - data.len();
+        data.clear();
+        db.read_stream(LOCALIZATION_STREAM)?
+            .take(remaining as u64 + 1)
+            .read_to_end(&mut data)?;
+        ensure!(data.len() <= remaining, "oversized MSI manifest");
+        project.localization = serde_json::from_slice(&data)?;
+    }
     ensure!(
         project.package_format == PackageFormat::Msi,
         "unexpected package format"
@@ -336,7 +353,9 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
         check_options(opts)?;
     }
     let installed = state::lookup(p)?;
-    let detected = state::describe(p, installed.as_ref())?;
+    let mut detected = state::describe(p, installed.as_ref())?;
+    let language = crate::engine::language(p, opts, &detected)?;
+    crate::engine::translate_warning(p, &language, &mut detected);
     let mut maintenance = bundle.maintenance;
     let mut legacy_links = Vec::new();
     if let Some(previous) = &installed {
@@ -379,7 +398,8 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
         && (detected.action == Rollback || (detected.action == Repair && opts.mode.is_none()));
     let selected_options;
     let opts = if interactive {
-        selected_options = crate::ui::choose_msi(p, &detected, opts)?;
+        let localized = localization::localized(p, &language);
+        selected_options = crate::ui::choose_msi(&localized, &detected, opts)?;
         &selected_options
     } else {
         opts
@@ -436,12 +456,13 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
             .ancestors()
             .find(|d| d.is_dir())
             .context("no such volume")?;
-        crate::engine::check_requirements(p, parent)?;
+        crate::engine::check_localized_requirements(p, parent, &language)?;
     }
     if p.steps.iter().any(|s| s.kind == "license") && !matches!(op, Repair | Uninstall) {
         ensure!(
             opts.accept_license,
-            "사용권 계약에 동의해야 합니다 (--accept-license)."
+            "{} (--accept-license)",
+            localization::text(p, &language, "needsLicense")
         );
     }
     if !opts.silent && !prompted {
@@ -478,6 +499,8 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
     command.arg(flag).arg(path).arg("/norestart");
     if bundle.managed {
         command.arg("RSI_ENGINE=1");
+    } else if !p.localization.translations.is_empty() && op != Uninstall {
+        command.arg(format!("RSI_LANGUAGE={language}"));
     }
     if opts.accept_license {
         command.arg("RSI_ACCEPT_LICENSE=1");
@@ -574,7 +597,7 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
             "unexpected registered MSI version after {op:?}"
         );
     }
-    let mut result = json!({"action":op,"exit_code":status,"reboot_required":status!=0,
+    let mut result = json!({"action":op,"language":language,"exit_code":status,"reboot_required":status!=0,
         "directory":directory,"product_code":guid(product(p)),"scope":p.scope,
         "installed_version":detected.installed_version,"previous_version":detected.installed_version,
         "version":p.app.version,"warning":detected.warning,"modules":modules,

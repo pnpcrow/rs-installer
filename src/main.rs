@@ -7,6 +7,7 @@ mod eula;
 mod hooks;
 mod icons;
 mod integration;
+mod localization;
 #[cfg(windows)]
 mod locked;
 mod model;
@@ -78,6 +79,22 @@ enum Action {
     Schema,
     /// List built-in installer theme presets as a JSON array
     Themes,
+    /// List, export, import or remove wizard translations (UTF-8 JSON)
+    Language {
+        root: PathBuf,
+        /// Export a translation or start a translation template for a new language
+        #[arg(long, group = "translation", value_name = "TAG")]
+        export: Option<String>,
+        /// Write the translation to a JSON file instead of standard output
+        #[arg(long, requires = "export", value_name = "FILE")]
+        output: Option<PathBuf>,
+        /// Add or replace one language using a translation JSON file
+        #[arg(long, group = "translation", value_name = "FILE")]
+        import: Option<PathBuf>,
+        /// Remove one translation
+        #[arg(long, group = "translation", value_name = "TAG")]
+        remove: Option<String>,
+    },
     /// Read or edit the optional installer license agreement. Returns the step or null.
     Eula {
         root: PathBuf,
@@ -324,6 +341,19 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
         }
         Schema => Ok(serde_json::to_value(schemars::schema_for!(Project))?),
         Themes => Ok(serde_json::to_value(project::themes()?)?),
+        Language {
+            root,
+            export,
+            output,
+            import,
+            remove,
+        } => localization::command(
+            &root,
+            export.as_deref(),
+            output.as_deref(),
+            import.as_deref(),
+            remove.as_deref(),
+        ),
         Eula {
             root,
             standard,
@@ -490,50 +520,39 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
             } else {
                 native_msi::unwrap_exe(open(package)?)?
             };
-            let english = opts
-                .language
-                .as_ref()
-                .unwrap_or(&bundle.source.project.wizard_language)
-                == "en";
+            let mut completion = None;
             if !opts.silent && !opts.autoupdate {
                 if op == Operation::Install {
                     return ui::wizard(bundle, opts, cli.log);
                 }
-                let dir = engine::directory(&bundle.source.project, opts.dir.as_deref())?;
-                let verb = if op == Operation::Repair {
-                    "복구"
+                let native = bundle.msi.as_ref().filter(|db| !db.managed);
+                let p = native.map_or(&bundle.source.project, |db| &db.project);
+                let dir = engine::directory(p, opts.dir.as_deref())?;
+                let detected = if native.is_some() {
+                    native_msi::detect(p)?
                 } else {
-                    "제거"
+                    engine::detect_exe(p, &dir, bundle.signature["certificate_sha256"].as_str())?
                 };
-                let question = if english {
-                    let action = if op == Operation::Repair {
-                        "Repair"
-                    } else {
-                        "Uninstall"
-                    };
-                    format!(
-                        "{action} {}?\n{}",
-                        bundle.source.project.app.name,
-                        dir.display()
-                    )
+                let lang = engine::language(p, &opts, &detected)?;
+                let key = if op == Operation::Repair {
+                    "confirmRepair"
                 } else {
-                    format!(
-                        "{}을(를) {verb}하시겠습니까?\n{}",
-                        bundle.source.project.app.name,
-                        dir.display()
-                    )
+                    "confirmUninstall"
                 };
+                let question = format!(
+                    "{}\n{}\n{}",
+                    localization::text(p, &lang, key),
+                    p.app.name,
+                    dir.display()
+                );
                 if !ui::confirm(&question) {
-                    bail!("취소했습니다.");
+                    bail!("{}", localization::text(p, &lang, "cancelled"));
                 }
+                completion = Some(localization::text(p, &lang, "operationComplete").to_owned());
             }
-            let result = native_msi::run(bundle, op, opts.clone(), &mut report)?;
-            if !opts.silent && !opts.autoupdate {
-                ui::notice(if english {
-                    "Operation completed."
-                } else {
-                    "작업을 완료했습니다."
-                });
+            let result = native_msi::run(bundle, op, opts, &mut report)?;
+            if let Some(message) = completion {
+                ui::notice(&message);
             }
             Ok(result)
         }
@@ -543,15 +562,16 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
 fn main() {
     let exe = env::current_exe().expect("current executable");
     let setup = package::is_setup(&exe).unwrap_or(false);
-    // The generated installer also accepts "setup.exe --autoupdate ..." without
-    // the install verb. Preserve explicit subcommands, e.g. plan --autoupdate.
+    // Generated installers allow --language and --autoupdate without an
+    // install verb. Preserve explicit subcommands such as plan --language en.
     let cli = Cli::try_parse().unwrap_or_else(|err| {
         if setup
             && err.kind() == clap::error::ErrorKind::UnknownArgument
-            && env::args_os()
-                .skip(1)
-                .take_while(|a| a != "--")
-                .any(|a| a == "--autoupdate")
+            && env::args_os().skip(1).take_while(|a| a != "--").any(|a| {
+                a == "--autoupdate"
+                    || a == "--language"
+                    || a.to_string_lossy().starts_with("--language=")
+            })
         {
             let mut args: Vec<_> = env::args_os().collect();
             args.insert(1, "install".into());

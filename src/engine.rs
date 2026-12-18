@@ -1,6 +1,6 @@
 use crate::{
     hooks::{Event, Hook, Hooks},
-    integration,
+    integration, localization,
     model::{self, Module, Project, RECEIPT, Source, reject_link, relative, under},
     package::{Bundle, digest, new_file},
     project::{save_json, walk},
@@ -36,8 +36,8 @@ pub struct Options {
     /// The interactive wizard collects the desktop choice after installation.
     #[arg(skip)]
     pub defer_desktop: bool,
-    /// Set the language of built-in controls (authored copy is unchanged)
-    #[arg(long,value_parser=["ko","en"])]
+    /// Use an embedded wizard language (e.g. en, ko or fr-CA) without a language prompt
+    #[arg(long)]
     pub language: Option<String>,
     /// Non-secret script input, repeated as --var name=value
     #[arg(long="var",value_parser=parse_variable)]
@@ -82,6 +82,10 @@ fn parse_variable(value: &str) -> std::result::Result<(String, String), String> 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     project: Project,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_license_sha256: Option<String>,
     /// None for old or unattended installs with no interactive decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     desktop_shortcut: Option<bool>,
@@ -131,7 +135,7 @@ pub fn audit(dir: &Path) -> Result<Value> {
         }
     }
     Ok(
-        json!({"app":receipt.project.app,"modules":receipt.modules,"package_sha256":receipt.package,
+        json!({"app":receipt.project.app,"language":receipt.language,"modules":receipt.modules,"package_sha256":receipt.package,
         "healthy":changed.is_empty() && missing.is_empty(),"missing":missing,"changed":changed,"customized_settings":customized,"checked":receipt.files.len()}),
     )
 }
@@ -179,6 +183,7 @@ fn save_receipt(path: &Path, r: &Receipt, legacy: bool) -> Result<()> {
     let mut out = serde_json::to_value(r)?;
     let fields = out["project"].as_object_mut().context("invalid receipt")?;
     fields.remove("autoupdate");
+    fields.remove("localization");
     fields.remove("icon");
     // Download trust always comes from the signed package. Keep receipts
     // readable by earlier uninstallers that reject unknown module fields.
@@ -227,7 +232,11 @@ fn save_receipt(path: &Path, r: &Receipt, legacy: bool) -> Result<()> {
     save_json(path, &out)
 }
 
-pub(crate) fn check_requirements(project: &Project, parent: &Path) -> Result<()> {
+pub(crate) fn check_localized_requirements(
+    project: &Project,
+    parent: &Path,
+    lang: &str,
+) -> Result<()> {
     let req = &project.requirements;
     #[cfg(windows)]
     if req.min_free_mb > 0 {
@@ -244,7 +253,8 @@ pub(crate) fn check_requirements(project: &Project, parent: &Path) -> Result<()>
         }
         ensure!(
             free / 1024 / 1024 >= req.min_free_mb,
-            "디스크 여유 공간 부족 ({} MiB 필요)",
+            "{} ({} MiB)",
+            localization::text(project, lang, "insufficientSpace"),
             req.min_free_mb
         );
     }
@@ -254,20 +264,45 @@ pub(crate) fn check_requirements(project: &Project, parent: &Path) -> Result<()>
             env::split_paths(&path)
                 .filter(|d| d.is_absolute())
                 .any(|d| d.join(name).is_file() || d.join(format!("{name}.exe")).is_file()),
-            "필수 도구를 찾지 못했습니다: {name}"
+            "{}: {name}",
+            localization::text(project, lang, "missingTool")
         );
     }
     Ok(())
 }
 
+pub fn language(p: &Project, opts: &Options, detected: &Detection) -> Result<String> {
+    let saved =
+        if detected.installed_version.is_some() && p.package_format == model::PackageFormat::Msi {
+            crate::native_msi::installed_language(p)?
+        } else {
+            detected.previous_language.clone()
+        };
+    localization::resolve(p, opts.language.as_deref(), saved.as_deref())
+}
+
+pub(crate) fn translate_warning(p: &Project, tag: &str, detected: &mut Detection) {
+    if detected.warning.is_some() {
+        detected.warning = Some(format!(
+            "{} {}",
+            localization::text(p, tag, "rollbackTitle"),
+            localization::text(p, tag, "rollbackWarning")
+        ));
+    }
+}
+
 pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
     let dir = directory(p, opts.dir.as_deref())?;
     let native = p.package_format == model::PackageFormat::Msi || p.scope == model::Scope::Machine;
-    let (detected, previous) = if native {
+    let (mut detected, previous) = if native {
         (crate::native_msi::detect(p)?, None)
     } else {
         maintenance::inspect(p, &dir, cert)?
     };
+    let lang = language(p, opts, &detected)?;
+    translate_warning(p, &lang, &mut detected);
+    let source = p;
+    let p = &localization::localized(source, &lang);
     let auto = if opts.autoupdate {
         select_operation(Operation::Install, opts, &detected)?;
         Some(autoupdate::plan(
@@ -293,7 +328,7 @@ pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
             .any(|m| matches!(m.source, Source::Build { .. }))
     };
     Ok(
-        json!({"app":p.app,"directory":dir,"detection":detected,"action":action,
+        json!({"app":p.app,"directory":dir,"detection":detected,"action":action,"language":lang,
         "requires_rollback_consent":action == Operation::Rollback, "settings":p.settings,
         "package_format":p.package_format,"scope":p.scope,"services":p.services,"drivers":p.drivers,
         "requires_admin":p.scope==model::Scope::Machine,
@@ -301,7 +336,7 @@ pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
         "driver_application":"separate",
         "modules":modules,"requirements":p.requirements,"requires_build_consent":build,
         "autoupdate":auto,
-        "requires_license":autoupdate::requires_license(p, previous.as_ref(), action, opts.autoupdate),"shortcuts":p.shortcuts,"registry":p.registry,
+        "requires_license":autoupdate::consent_required(source,p, previous.as_ref(), action, opts.autoupdate),"shortcuts":p.shortcuts,"registry":p.registry,
         "register_uninstaller":p.register_uninstaller}),
     )
 }
@@ -311,6 +346,7 @@ pub fn prefetch(p: &Project, opts: &Options, report: &mut Report) -> Result<Valu
         "--autoupdate is for install and plan only"
     );
     ensure!(!opts.offline, "prefetch cannot be combined with --offline");
+    localization::resolve(p, opts.language.as_deref(), None)?;
     let cache = match &opts.cache {
         Some(path) => path.clone(),
         None => model::cache()?,
@@ -436,7 +472,7 @@ pub fn run_managed(
     run_inner(bundle, op, opts, report, Some(commit))
 }
 
-fn lock_destination(dir: &Path) -> Result<File> {
+fn lock_destination(dir: &Path, busy: &str) -> Result<File> {
     let key = hex::encode(Sha256::digest(dir.to_string_lossy().to_lowercase()));
     let lock_path = env::temp_dir().join(format!("rsi-{key}.lock"));
     let lock = File::options()
@@ -445,7 +481,7 @@ fn lock_destination(dir: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(lock_path)?;
-    lock.try_lock().context("다른 설치 작업이 진행 중입니다.")?;
+    lock.try_lock().with_context(|| busy.to_owned())?;
     Ok(lock)
 }
 
@@ -456,20 +492,28 @@ fn run_inner(
     report: &mut Report,
     register: Option<&mut Register>,
 ) -> Result<Value> {
-    let mut p = bundle.source.project.clone();
+    let original = &bundle.source.project;
     ensure!(
-        p.scope == model::Scope::User,
+        original.scope == model::Scope::User,
         "machine installations require Windows Installer"
     );
-    let dir = directory(&p, opts.dir.as_deref())?;
+    let dir = directory(original, opts.dir.as_deref())?;
     let parent = dir.parent().context("invalid install directory")?;
-    let _lock = lock_destination(&dir)?;
+    let initial_language = localization::resolve(original, opts.language.as_deref(), None)?;
+    let _lock = lock_destination(
+        &dir,
+        localization::text(original, &initial_language, "busy"),
+    )?;
     let cert = bundle.signature["certificate_sha256"]
         .as_str()
         .context("missing certificate")?
         .to_owned();
     // Re-read under the destination lock. A wizard or a previous plan can be stale.
-    let (detected, mut previous) = maintenance::inspect(&p, &dir, Some(&cert))?;
+    let (mut detected, mut previous) = maintenance::inspect(original, &dir, Some(&cert))?;
+    let lang = language(original, &opts, &detected)?;
+    translate_warning(original, &lang, &mut detected);
+    let mut p = localization::localized(original, &lang);
+
     let op = select_operation(op, &opts, &detected)?;
     let managed = register.is_some();
     if managed {
@@ -510,8 +554,6 @@ fn run_inner(
     if let Some(warning) = &detected.warning {
         report(0, warning)?;
     }
-    let lang = opts.language.as_ref().unwrap_or(&p.wizard_language);
-    let tr = |ko: &'static str, en: &'static str| if lang == "en" { en } else { ko };
     let needs_files = !uninstall && (!repair || detected.missing_files != Some(0));
     if needs_files {
         ensure!(
@@ -520,20 +562,28 @@ fn run_inner(
                     .iter()
                     .any(|m| matches!(m.source, Source::Build { .. })
                         && (!repair || detected.repair_modules.contains(&m.id))),
-            "소스 빌드에는 명시적 동의가 필요합니다 (--allow-build)."
+            "{} (--allow-build).",
+            localization::text(&p, &lang, "needsBuild")
         );
         ensure!(
             opts.accept_license
-                || !autoupdate::requires_license(&p, previous.as_ref(), op, opts.autoupdate),
-            "사용권 계약에 동의해야 합니다 (--accept-license)."
+                || !autoupdate::consent_required(
+                    original,
+                    &p,
+                    previous.as_ref(),
+                    op,
+                    opts.autoupdate
+                ),
+            "{} (--accept-license).",
+            localization::text(&p, &lang, "needsLicense")
         );
         fs::create_dir_all(parent)?;
-        check_requirements(&p, parent)?;
+        check_localized_requirements(&p, parent, &lang)?;
     }
     if opts.autoupdate {
-        autoupdate::confirm(&p, opts.silent, lang)?;
+        autoupdate::confirm(&p, opts.silent, &lang)?;
     }
-    report(2, tr("설치 환경 확인 완료", "System checks passed"))?;
+    report(2, localization::text(&p, &lang, "checksPassed"))?;
     let stage = tempfile::Builder::new()
         .prefix(".rsi-stage-")
         .tempdir_in(parent)?;
@@ -570,7 +620,13 @@ fn run_inner(
                 let paths = prepare(&mut bundle, m, stage.path(), &opts, &mut |n, msg| {
                     report(percent(n), msg)
                 })
-                .with_context(|| format!("모듈 {} 준비 실패", m.id))?;
+                .with_context(|| {
+                    format!(
+                        "{}: {}",
+                        localization::text(&p, &lang, "moduleFailed"),
+                        m.id
+                    )
+                })?;
                 outputs.insert(m.id.clone(), paths);
             }
             ctx["module"] = json!(m.id);
@@ -595,7 +651,7 @@ fn run_inner(
         if op == Operation::Update {
             let old = previous.as_ref().context("missing previous version")?;
             if opts.autoupdate {
-                report(86, tr("앱 종료 준비 중", "Preparing to close the app"))?;
+                report(86, localization::text(&p, &lang, "closingApp"))?;
                 // An app may save settings in response to WM_CLOSE. Migrate
                 // those final values only after the old processes have exited.
                 closed = Some(autoupdate::shutdown(
@@ -630,6 +686,8 @@ fn run_inner(
                 &stage.path().join(RECEIPT),
                 &Receipt {
                     project: p.clone(),
+                    language: Some(lang.clone()),
+                    source_license_sha256: autoupdate::source_license(&bundle.source.project),
                     desktop_shortcut: preference,
                     managed,
                     modules: ids.clone(),
@@ -651,7 +709,7 @@ fn run_inner(
         }
     }
 
-    report(88, tr("설치 파일 확인 중", "Checking files"))?;
+    report(88, localization::text(&p, &lang, "checkingFiles"))?;
     let mut changed = Changes::new(parent)?;
     let mut preserved = Vec::new();
     let mut installed_files = 0;
@@ -731,8 +789,11 @@ fn run_inner(
             changed.remove(&dir.join(RECEIPT))?;
         }
     }
-    if !refreshed.is_empty() {
+    if !refreshed.is_empty()
+        || (repair && previous.as_ref().and_then(|r| r.language.as_ref()) != Some(&lang))
+    {
         let receipt = previous.as_mut().context("missing receipt")?;
+        receipt.language = Some(lang.clone());
         receipt.files.extend(refreshed);
         save_receipt(&stage.path().join(RECEIPT), receipt, bundle.legacy)?;
         changed.remove(&dir.join(RECEIPT))?;
@@ -765,7 +826,7 @@ fn run_inner(
     } else {
         None
     };
-    report(94, tr("시스템 설정 적용 중", "Applying system settings"))?;
+    report(94, localization::text(&p, &lang, "applyingSettings"))?;
     let current = if repair {
         &previous.as_ref().context("missing receipt")?.project
     } else {
@@ -795,9 +856,10 @@ fn run_inner(
         &maintenance,
         op,
     )?;
-    report(99, tr("변경 사항 저장 중", "Saving changes"))?;
+    report(99, localization::text(&p, &lang, "savingChanges"))?;
     let registration = if let Some(commit) = register {
         let resolved = Options {
+            language: Some(lang.clone()),
             dir: Some(dir.clone()),
             modules: (!uninstall).then(|| ids.clone()),
             mode: Some(op),
@@ -839,8 +901,8 @@ fn run_inner(
         .context(
             "업데이트는 완료했지만 앱을 다시 실행하지 못했습니다. Update committed, restart failed",
         )?;
-    let _ = report(100, tr("완료", "Done"));
-    let mut result = json!({"directory":dir,"modules":ids,"installed_files":installed_files,"preserved":preserved,
+    let _ = report(100, localization::text(&p, &lang, "finished"));
+    let mut result = json!({"directory":dir,"language":lang,"modules":ids,"installed_files":installed_files,"preserved":preserved,
         "repaired":repaired,"migrated":migrated.keys().collect::<Vec<_>>(),
         "action":op,"previous_version":detected.installed_version,"version":p.app.version,
         "warning":detected.warning,"uninstalled":uninstall, "autoupdate":auto});

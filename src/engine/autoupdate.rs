@@ -7,12 +7,52 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub(super) fn requires_license(
-    p: &Project,
+pub(super) fn source_license(p: &Project) -> Option<String> {
+    p.steps.iter().find(|s| s.kind == "license").map(|s| {
+        let uses = |token: &str| s.title.contains(token) || s.body.contains(token);
+        let data = json!([
+            s.title,
+            s.body,
+            uses("{name}").then_some(&p.app.name),
+            uses("{publisher}").then_some(&p.app.publisher),
+            uses("{version}").then_some(&p.app.version),
+            uses("{description}").then_some(&p.app.description)
+        ]);
+        hex::encode(Sha256::digest(data.to_string()))
+    })
+}
+
+/// Compare what was actually shown as well as the author's original terms:
+/// a stale translation must not silently authorize a changed agreement.
+pub(super) fn consent_required(
+    source: &Project,
+    localized: &Project,
     previous: Option<&Receipt>,
     op: Operation,
     auto: bool,
 ) -> bool {
+    if requires_license(localized, previous, op, auto) {
+        return true;
+    }
+    if !auto || op != Operation::Update || !source.steps.iter().any(|s| s.kind == "license") {
+        return false;
+    }
+    previous.is_some_and(|r| {
+        if source.steps.iter().any(|s| {
+            s.kind == "license"
+                && (s.title.contains("{directory}") || s.body.contains("{directory}"))
+        }) {
+            return true;
+        }
+        let old = r
+            .source_license_sha256
+            .clone()
+            .or_else(|| source_license(&r.project));
+        old != source_license(source)
+    })
+}
+
+fn requires_license(p: &Project, previous: Option<&Receipt>, op: Operation, auto: bool) -> bool {
     // Repair uses the existing receipt, never adopting terms from a rebuilt
     // installer. Uninstall removes that receipt without installing anything.
     if matches!(op, Operation::Repair | Operation::Uninstall) {
@@ -54,11 +94,7 @@ pub(super) fn confirm(p: &Project, silent: bool, lang: &str) -> Result<()> {
             !silent,
             "This update requires confirmation. Run --autoupdate without --silent."
         );
-        let prompt = if lang == "en" {
-            "Close the app, update and restart?"
-        } else {
-            "앱을 종료하고 업데이트한 후 다시 실행할까요?"
-        };
+        let prompt = localization::text(p, lang, "updatePrompt");
         ensure!(
             crate::ui::confirm(&format!(
                 "{} {}\n\n{notice}\n\n{prompt}",
@@ -364,6 +400,43 @@ mod tests {
             "project":p,"modules":[],"files":{},"certificate":"test","package":"test"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn auto_update_checks_original_and_displayed_translations() {
+        let mut p = licensed_project("약관", "기본 약관");
+        p.localization=serde_json::from_value(json!({"translations":{
+            "en":{"name":"English","base":"en","strings":{"step.license.title":"Terms","step.license.body":"Agreement"}}
+        }})).unwrap();
+        let mut old = receipt(&localization::localized(&p, "en"));
+        old.source_license_sha256 = source_license(&p);
+        let needs = |p: &Project, tag: &str| {
+            consent_required(
+                p,
+                &localization::localized(p, tag),
+                Some(&old),
+                Operation::Update,
+                true,
+            )
+        };
+        p.app.version = "2.0.0".into();
+        assert!(!needs(&p, "en"));
+        assert!(needs(&p, "ko"));
+        let mut translated = p.clone();
+        translated
+            .localization
+            .translations
+            .get_mut("en")
+            .unwrap()
+            .strings
+            .insert("step.license.body".into(), "Updated terms".into());
+        assert!(needs(&translated, "en"));
+        p.steps
+            .iter_mut()
+            .find(|s| s.kind == "license")
+            .unwrap()
+            .body = "개정된 약관".into();
+        assert!(needs(&p, "en"));
     }
 
     #[test]

@@ -76,6 +76,11 @@ pub fn command(root: &Path, standard: bool, file: Option<&Path>, remove: bool) -
             return Ok(Value::Null);
         };
         project.steps.remove(index);
+        for translation in project.localization.translations.values_mut() {
+            translation
+                .strings
+                .retain(|key, _| !key.starts_with("step.license."));
+        }
     } else if standard || file.is_some() {
         let title = if project.wizard_language == "en" {
             "License agreement"

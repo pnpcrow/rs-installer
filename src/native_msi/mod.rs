@@ -29,6 +29,9 @@ use std::{
 use uuid::Uuid;
 
 const PROJECT_STREAM: &str = "RSI.Project";
+const LOCALIZATION_STREAM: &str = "RSI.Localization";
+const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
+const LANGUAGE_VALUE: &str = "WizardLanguage";
 const CAB: &str = "payload.cab";
 const PRODUCT_ICON: &str = "RsiApp.ico";
 const WIZARD: &str = "Binary.RsiWizard";
@@ -41,6 +44,36 @@ pub fn installed_directory(p: &Project) -> Result<Option<PathBuf>> {
     product
         .directory
         .map_or_else(|| p.directory().map(Some), |path| Ok(Some(path)))
+}
+
+fn product_key(p: &Project) -> String {
+    format!(r"Software\RSInstaller\Products\{}", guid(family(p)))
+}
+
+/// Native components have no engine receipt. This preference is an MSI-owned
+/// value in the same product family and scope as the installation directory.
+pub fn installed_language(p: &Project) -> Result<Option<String>> {
+    #[cfg(windows)]
+    if !p.localization.translations.is_empty() {
+        use winreg::{
+            RegKey,
+            enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_WOW64_64KEY},
+        };
+        let hive = match p.scope {
+            Scope::Machine => HKEY_LOCAL_MACHINE,
+            Scope::User => HKEY_CURRENT_USER,
+        };
+        // A damaged preference must not prevent maintenance. The resolver
+        // matches this tag (or its parent) against the incoming package.
+        return Ok(RegKey::predef(hive)
+            .open_subkey_with_flags(product_key(p), KEY_QUERY_VALUE | KEY_WOW64_64KEY)
+            .and_then(|key| key.get_value::<String, _>(LANGUAGE_VALUE))
+            .ok()
+            .filter(|s| crate::localization::valid_tag(&s.to_ascii_lowercase())));
+    }
+    #[cfg(not(windows))]
+    let _ = p;
+    Ok(None)
 }
 
 struct Entry {
@@ -359,10 +392,31 @@ fn create(
         cab.rewind()?;
         io::copy(&mut cab, &mut pkg.write_stream(CAB)?)?;
     }
-    let mut manifest = serde_json::to_vec(p)?;
+    // Older installers inspect the cached MSI before a downgrade. Their
+    // project parser rejects unknown fields, so keep translations in their
+    // own signed UTF-8 stream, independent of the database code page.
+    let mut project = serde_json::to_value(p)?;
+    let localization = project
+        .as_object_mut()
+        .context("invalid MSI project")?
+        .remove("localization");
+    let mut manifest = serde_json::to_vec(&project)?;
     // Avoid miniature signed CFB files on which the Windows MSI SIP fails.
     manifest.resize(manifest.len().max(4096), b' ');
+    let translations = if p.localization.is_default() {
+        Vec::new()
+    } else {
+        serde_json::to_vec(&localization.context("missing MSI localization")?)?
+    };
+    ensure!(
+        manifest.len() + translations.len() <= MAX_MANIFEST_BYTES,
+        "oversized MSI manifest"
+    );
     pkg.write_stream(PROJECT_STREAM)?.write_all(&manifest)?;
+    if !translations.is_empty() {
+        pkg.write_stream(LOCALIZATION_STREAM)?
+            .write_all(&translations)?;
+    }
     pkg.into_inner()?.sync_all()?;
     Ok(())
 }
@@ -405,4 +459,69 @@ pub fn stage(
         "bytes":bytes,"managed":managed,"package_format":"msi","scope":p.scope,"icon":icon.source,
         "product_code":guid(product(p)),"upgrade_code":guid(family(p)),"files":files.len()}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::PackageFormat;
+    use msi::Select;
+
+    #[test]
+    fn localized_msi_uses_a_utf8_stream_and_scope_owned_language_marker() -> Result<()> {
+        for (scope, managed) in [
+            (Scope::User, false),
+            (Scope::Machine, false),
+            (Scope::User, true),
+        ] {
+            let root = tempfile::tempdir()?;
+            let mut p: Project = serde_json::from_str(crate::project::TEMPLATE)?;
+            p.package_format = PackageFormat::Msi;
+            p.scope = scope;
+            p.localization = serde_json::from_value(json!({
+                "translations":{"ar":{"name":"العربية","base":"en",
+                      "strings":{"step.welcome.title":"مرحبًا","module.core.name":"الملفات"}}}
+            }))?;
+            let payload = root.path().join("payload");
+            fs::create_dir(&payload)?;
+            let wizard = payload.join("README.txt");
+            fs::write(&wizard, "test fixture")?;
+            let path = root.path().join("test.msi");
+            File::create(&path)?;
+            let files = if managed {
+                BTreeMap::new()
+            } else {
+                inputs(root.path(), &p)?
+            };
+            create(&path, &p, &files, crate::icons::DEFAULT, &wizard, managed)?;
+            let mut db = msi::open(path)?;
+            let manifest: Value = serde_json::from_reader(db.read_stream(PROJECT_STREAM)?)?;
+            assert!(manifest.get("localization").is_none());
+            let translations: Value =
+                serde_json::from_reader(db.read_stream(LOCALIZATION_STREAM)?)?;
+            assert_eq!(translations, json!(p.localization));
+            let marker = db
+                .select_rows(Select::table("Registry"))?
+                .find(|row| row["Name"].as_str() == Some(LANGUAGE_VALUE));
+            if managed {
+                assert!(
+                    marker.is_none(),
+                    "managed packages store the language in their receipt"
+                );
+                continue;
+            }
+            let marker = marker.context("missing language marker")?;
+            assert_eq!(
+                marker["Root"].as_int(),
+                Some(if scope == Scope::User { 1 } else { 2 })
+            );
+            assert_eq!(marker["Key"].as_str(), Some(product_key(&p).as_str()));
+            assert!(
+                db.select_rows(Select::table("FeatureComponents"))?
+                    .any(|row| row["Component_"] == marker["Component_"]
+                        && row["Feature_"].as_str() == Some("RsiBase"))
+            );
+        }
+        Ok(())
+    }
 }

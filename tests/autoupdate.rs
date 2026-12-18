@@ -16,6 +16,7 @@ use std::{
 
 const ARGS: [&str; 3] = ["--after-update", "one argument with spaces", "한글"];
 const NOTICE: &str = "업데이트 전에 열려 있는 문서를 저장하세요.";
+const NOTICE_FR: &str = "Enregistrez vos documents avant la mise à jour.";
 
 fn command(program: &Path, scratch: &Path) -> Command {
     let mut cmd = Command::new(program);
@@ -126,6 +127,9 @@ fn build(
     let manifest = root.join("installer.json");
     let mut p: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
     p["app"]["version"] = json!(release);
+    p["localization"] = json!({"auto_detect":false, "translations":{
+        "fr":{"name":"Français","base":"en","strings":{"autoupdate.notice":NOTICE_FR}}
+    }});
     p["register_uninstaller"] = json!(false);
     p["settings"] = json!({"files":["prefs.ini"]});
     p["autoupdate"] = json!({
@@ -140,6 +144,7 @@ fn build(
                 if (ctx.operation !== "update" || ctx.autoupdate !== true)
                     fail("expected automatic update context");
                 writeFile("auto-context.txt", ctx.app.version);
+                writeFile("auto-language.txt", ctx.language);
             }
         "#,
         )?;
@@ -280,7 +285,7 @@ fn signed_autoupdate_stops_only_the_installed_app_and_restarts_once() -> Result<
     assert!(!dir.try_exists()? && launches(&events)?.is_empty());
     run(
         command(&v1, scratch)
-            .args(["install", "--silent", "--dir"])
+            .args(["--language", "fr", "--silent", "--dir"])
             .arg(&dir),
         true,
     )?;
@@ -309,7 +314,8 @@ fn signed_autoupdate_stops_only_the_installed_app_and_restarts_once() -> Result<
     .context("autoupdate dry run")?;
     let auto = &plan["autoupdate"];
     assert_eq!(auto["executable"], "app.exe");
-    assert_eq!(auto["notice"], NOTICE);
+    assert_eq!(plan["language"], "fr");
+    assert_eq!(auto["notice"], NOTICE_FR);
     let mut actual: Vec<u32> = serde_json::from_value(auto["running_pids"].clone())?;
     let mut expected = instances.each_ref().map(|process| process.0.id());
     expected.sort_unstable();
@@ -358,6 +364,8 @@ fn signed_autoupdate_stops_only_the_installed_app_and_restarts_once() -> Result<
     }
     assert!(unrelated.alive()?);
     let first_launch = verify_launch(&events, &dir, &result)?;
+    assert_eq!(result["language"], "fr");
+    assert_eq!(fs::read_to_string(dir.join("auto-language.txt"))?, "fr");
     ensure!(
         fs::read(&app)? == fs::read(&new)?,
         "installed executable mismatch"
@@ -417,6 +425,8 @@ fn signed_autoupdate_stops_only_the_installed_app_and_restarts_once() -> Result<
     let result: Value = serde_json::from_str(log.lines().last().context("missing update log")?)?;
     assert_eq!(result["autoupdate"]["closed_pids"], json!([]));
     let second_launch = verify_launch(&events, &dir, &result)?;
+    assert_eq!(result["language"], "ko");
+    assert_eq!(fs::read_to_string(dir.join("auto-language.txt"))?, "ko");
     assert_eq!(fs::read_to_string(&prefs)?, "custom on second install");
     assert_eq!(run(&mut author(&dir, "audit"), true)?["healthy"], true);
     assert_eq!(launches(&events)?, [second_launch]);

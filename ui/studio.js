@@ -16,6 +16,7 @@ const send = (action, data = {}) => window.ipc.postMessage(JSON.stringify({actio
 
 const paths = {
   design: 'M3 3h18v18H3zM3 9h18M10 9v12',
+  translations:'M12 2a10 10 0 1 0 .01 0M2 12h20M12 2c-6 5-6 15 0 20M12 2c6 5 6 15 0 20',
   modules: 'M12 2 2.8 7.1v10L12 22l9.2-4.9v-10zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5',
   script: 'M7 6l-5 6 5 6m10-12 5 6-5 6M14 3l-4 18',
   project:'M3 6h9m4 0h5M3 18h4m4 0h10M12 4h4v4h-4zM7 16h4v4H7z',
@@ -66,83 +67,45 @@ const kinds = {
   review:'설치 확인', custom:'사용자 지정', install:'설치 진행', finish:'완료'
 };
 const sourceKinds = {local:'로컬 파일',download:'OTA 다운로드',build:'소스 빌드'};
-// Only localize wizard chrome. The project author owns titles, copy, names and explicit button labels.
-const wizardText = {
-  ko: {
-    ...kinds, ...sourceKinds,
-    setup:'설치', destination:'설치 경로', items:'설치 항목', publisher:'게시자', sources:'다운로드 출처',
-    fileHash:'파일 SHA-256', tlsServer:'서버 인증서 고정', tlsCa:'내장 CA만 신뢰',
-    trusted:'Windows에서 신뢰하는 서명', untrusted:'Windows에서 신뢰하지 않는 서명', certificate:'인증서 확인',
-    commands:'소스 빌드 명령 확인', permission:'소스 빌드 권한',
-    allowBuild:'게시자와 소스를 확인했으며, 내 사용자 권한으로 빌드 명령을 실행하는 데 동의합니다.',
-    accept:'사용권 계약에 동의합니다.', required:'필수', dependency:'의존성',
-    readTerms:'약관을 끝까지 스크롤해 주세요.', termsRead:'약관을 모두 확인한 뒤 동의해 주세요.',
-    termsAccepted:'동의하셨습니다. 다음으로 진행할 수 있습니다.',
-    emptyTerms:'약관 본문이 비어 있습니다. 설치를 진행할 수 없습니다.',
-    folder:'설치 폴더', browse:'찾아보기', choose:'폴더 선택',
-    fixedFolder:'모든 사용자에게 설치할 때는 설치 폴더를 변경할 수 없습니다.',
-    installing:'설치 중', failed:'설치 실패', complete:'설치 완료', preparing:'설치 파일을 준비하고 있습니다.',
-    desktopShortcut:'바탕화면에 실행 아이콘 만들기',
-    shortcutFailed:'설치는 완료했지만 바탕화면 아이콘을 설정하지 못했습니다.',
-    skipShortcut:'바로가기 설정 건너뛰기',
-    done:'마침', next:'다음', previous:'이전', close:'닫기', exit:'미리 보기 종료', cancel:'취소', retry:'다시 시도',
-    noModules:'설치할 모듈을 선택하세요.', noLicense:'사용권 계약을 확인하고 동의하세요.',
-    maintenance:'기존 설치를 찾았습니다', operation:'작업', installed:'현재 버전', packageVersion:'설치 파일',
-    repair:'복구', reinstall:'재설치', update:'업데이트', rollback:'롤백',
-    repairInfo:'빠진 파일과 설정만 채웁니다. 수정한 파일은 그대로 둡니다.',
-    reinstallInfo:'설정을 유지하고 프로그램 파일을 제거한 뒤 다시 설치합니다.',
-    updateInfo:'기존 설정을 유지하거나 새 버전에 맞게 변환한 뒤 업데이트합니다.',
-    rollbackInfo:'현재 설정을 유지하고 프로그램 파일을 제거한 뒤 이전 버전을 설치합니다.',
-    rollbackTitle:'이전 버전에서 설정이 호환되지 않을 수 있습니다',
-    rollbackWarning:'마이그레이션 전의 설정은 복원할 수 없습니다. 진행하기 전에 현재 설정을 백업하세요.',
-    acceptRollback:'설정 복원 제한을 이해했으며 롤백에 동의합니다.',
-    fixedModules:'복구는 설치된 구성 요소만 대상으로 합니다. 구성을 바꾸려면 재설치를 선택하세요.',
-    checking:'기존 설치를 확인하고 있습니다.', fresh:'새로 설치할 폴더입니다.', detectError:'기존 설치를 확인할 수 없습니다.',
-    installedFolder:'기존 설치 폴더는 변경할 수 없습니다.',
-    proceed:'계속', preview:'미리 보기입니다. 실제 설치 작업을 실행하지 않습니다.',
-    ok:'확인', stop:'설치 중단', stopQuestion:'진행 중인 설치를 취소하시겠습니까?',
-    error:'설치를 완료하지 못했습니다.'
-  },
-  en: {
-    welcome:'Welcome', license:'License agreement', components:'Components', directory:'Installation folder',
-    review:'Ready to install', custom:'Information', install:'Installing', finish:'Installation complete',
-    local:'Local files', download:'OTA download', build:'Build from source',
-    setup:'Install', destination:'Location', items:'Modules', publisher:'Publisher', sources:'Download sources',
-    fileHash:'File SHA-256', tlsServer:'Pinned server certificate', tlsCa:'Embedded CAs only',
-    trusted:'Signature trusted by Windows', untrusted:'Signature not trusted by Windows', certificate:'View certificate',
-    commands:'Review source build commands', permission:'Permission to build from source',
-    allowBuild:'I have checked the publisher and source code. I agree to run these build commands with my user permissions.',
-    accept:'I accept the license agreement.', required:'Required', dependency:'Dependency',
-    readTerms:'Scroll to the end of the agreement.', termsRead:'Review the terms before accepting.',
-    termsAccepted:'Agreement accepted. You can continue.',
-    emptyTerms:'The license text is empty. Installation cannot continue.',
-    folder:'Installation folder', browse:'Browse', choose:'Choose a folder',
-    fixedFolder:'The installation folder is fixed when installing for all users.',
-    installing:'Installing', failed:'Installation failed', complete:'Installation complete', preparing:'Preparing installation files.',
-    desktopShortcut:'Create a desktop shortcut',
-    shortcutFailed:'Installation is complete. The desktop shortcut could not be set up.',
-    skipShortcut:'Skip shortcut',
-    done:'Finish', next:'Next', previous:'Back', close:'Close', exit:'Exit preview', cancel:'Cancel', retry:'Retry',
-    noModules:'Select at least one module to install.', noLicense:'Read and accept the license agreement.',
-    maintenance:'Existing installation found', operation:'Action', installed:'Installed', packageVersion:'Installer',
-    repair:'Repair', reinstall:'Reinstall', update:'Update', rollback:'Roll back',
-    repairInfo:'Restore missing files and settings. Keep modified files.',
-    reinstallInfo:'Keep your settings, remove program files and install them again.',
-    updateInfo:'Keep your settings or migrate them to the new version during the update.',
-    rollbackInfo:'Keep your current settings, remove program files and install the older version.',
-    rollbackTitle:'The older version may not read your settings',
-    rollbackWarning:'Settings from before migration cannot be restored. Back up your current settings before you continue.',
-    acceptRollback:'I understand this limitation and agree to roll back.',
-    fixedModules:'Repair uses the installed components. Select Reinstall to change them.',
-    checking:'Checking for an existing installation.', fresh:'A new installation will be created here.', detectError:'Could not check for an existing installation.',
-    installedFolder:'The existing installation folder cannot be changed.',
-    proceed:'Continue', preview:'Preview only. No changes will be made.',
-    ok:'OK', stop:'Stop installation', stopQuestion:'Do you want to cancel the installation in progress?',
-    error:'Could not complete the installation.'
-  }
-};
-const language=()=>project.wizard_language==='en'?'en':'ko';
-const t=key=>wizardText[language()][key];
+// A translation may override any built-in label using ui.<key>.
+const wizardText = /*WIZARD_TEXT*/{};
+// Translate presentation fields only. Never apply translation keys as JSON paths.
+// Always start from the source so switching languages cannot mix translations.
+function localizedWizardProject(source,tag) {
+  const strings=source.localization?.translations?.[tag]?.strings;
+  const translated=(item,prefix,fields)=>{
+    const copy={...item};
+    for(const field of fields) {
+      const value=strings?.[prefix+'.'+field];
+      if(value?.trim()) copy[field]=value;
+    }
+    return copy;
+  };
+  let custom=0;
+  return {...source,wizard_language:tag,
+    app:translated(source.app,'app',['description']),
+    autoupdate:source.autoupdate?.notice?.trim()?translated(source.autoupdate,'autoupdate',['notice']):source.autoupdate,
+    modules:source.modules.map(m=>translated(m,'module.'+m.id,['name','description'])),
+    steps:source.steps.map(s=>translated(s,'step.'+(s.kind==='custom'?'custom.'+(++custom):s.kind),['title','body','next']))};
+}
+function wizardLocaleName(tag) {
+  const name=project.localization?.translations?.[tag]?.name?.trim();
+  if(name) return name;
+  if(tag==='ko') return '한국어';
+  if(tag==='en') return 'English';
+  try { return new Intl.DisplayNames([tag],{type:'language'}).of(tag) || tag; }
+  catch { return tag; }
+}
+const language=()=>host.mode==='wizard'||preview ? wiz.project.wizard_language : project.wizard_language;
+function t(key) {
+  const tag=language();
+  const entry=project.localization?.translations?.[tag];
+  const value=entry?.strings?.['ui.'+key];
+  const base=(entry?.base??tag)==='ko'?'ko':'en';
+  return value?.trim()?value:wizardText[base][key];
+}
+// t() returns plain text for native labels and helpers. Escape HTML at the sink.
+const th=key=>h(t(key));
 const dialogText=key=>host.mode==='wizard'||preview?t(key):wizardText.ko[key];
 const sourceIcons = {local:'directory',download:'install',build:'script'};
 const layouts = {sidebar:'사이드바',top:'상단',minimal:'미니멀',poster:'포스터'};
@@ -213,16 +176,51 @@ let output = [], outputOpen = false, menuOpen = false;
 // This is a Studio session preference. The manifest keeps its single default format.
 let buildBoth = true;
 
-function resetWizard() {
+const wizardLanguages=()=>[project.wizard_language,...Object.keys(project.localization?.translations??{})];
+function previewLanguage() {
+  if(project.localization?.auto_detect===false) return project.wizard_language;
+  const tags=wizardLanguages();
+  // Match the native host's Windows UI language, including parent locale tags.
+  let wanted=(host.display_language||'').toLowerCase();
+  while(wanted) {
+    const tag=tags.find(s=>s.toLowerCase()===wanted);
+    if(tag) return tag;
+    const parent=wanted.lastIndexOf('-');
+    if(parent<0) break;
+    wanted=wanted.slice(0,parent);
+  }
+  return tags.find(s=>s==='en') || tags.find(s=>s.startsWith('en-')) || project.wizard_language;
+}
+
+function resetWizard(previewTag) {
   clearTimeout(wiz?.timer);
   let path = host.directory || project.app.install_dir;
   if (host.mode==='studio') {
     const base=host.base && host.machine===isMachine()?host.base:installBase()+'\\';
     path=base+project.app.install_dir.replaceAll('/','\\');
   }
-  wiz = { step:0, directory:path, probe:null, checking:null,
+  const tag=host.mode==='wizard'?host.language:previewTag||(preview?previewLanguage():project.wizard_language);
+  const explicit=host.mode==='wizard'?host.language_explicit:!!previewTag;
+  const multilingual=wizardLanguages().length>1;
+  wiz = { step:0, directory:path, probe:null, checking:null, multilingual,
+    showLanguage:multilingual && project.localization.show_selector!==false && !explicit,
+    manualLanguage:!!explicit,
     percent:0, events:[], error:'', done:false, running:false, desktopShortcut:null, finishing:false };
+  useWizardLanguage(tag||project.wizard_language);
   setDetection(host.mode==='wizard'?host.detection:null);
+}
+function useWizardLanguage(tag) {
+  wiz.project=tag===project.wizard_language?project:localizedWizardProject(project,tag);
+  document.documentElement.lang=host.mode==='wizard'?tag:'ko';
+}
+function languageDropdown() {
+  return `<label class="wizard-language">
+    ${icon('translations',15)}
+    <select id="wizard-language" aria-label="${th('language')}" title="${th('chooseLanguage')} · ${h(wizardLocaleName(language()))}">
+      ${wizardLanguages().map(tag=>`<option lang="${h(tag)}" value="${h(tag)}" ${tag===language()?'selected':''}>${h(wizardLocaleName(tag))}</option>`).join('')}
+    </select>
+    ${icon('down',13)}
+  </label>`;
 }
 function setDetection(data) {
   wiz.detection=data?.installed_version ? data : null;
@@ -236,7 +234,7 @@ function chooseMode(mode) {
   wiz.licenseDirectory=null;
   // Rebuild the runtime sequence on each choice, leaving authored steps intact.
   // Restoring missing files does not introduce new license terms.
-  const steps=mode==='repair'?project.steps.filter(s=>s.kind!=='license'):project.steps;
+  const steps=mode==='repair'?wiz.project.steps.filter(s=>s.kind!=='license'):wiz.project.steps;
   wiz.steps=wiz.detection ? [{kind:'maintenance',title:t('maintenance')},...steps] : steps;
   const installed=wiz.detection?.modules;
   const ids=mode==='repair' ? installed : host.requested_modules ?? host.modules ?? installed;
@@ -247,22 +245,22 @@ function operationLabel(detection=wiz.detection, mode=wiz.mode) {
 }
 function rollbackNotice() {
   return `<div class="rollback-warning" role="alert">${icon('alert',21)}
-    <div><strong>${t('rollbackTitle')}</strong><div>${t('rollbackWarning')}</div></div>
+    <div><strong>${th('rollbackTitle')}</strong><div>${th('rollbackWarning')}</div></div>
   </div>`;
 }
 function maintenance() {
   const {choices,installed_version}=wiz.detection;
   return `<div class="detected">
-    <b>${t('installed')} ${h(installed_version)}</b>${icon('arrow')}<b>${t('packageVersion')} ${h(project.app.version)}</b>
-    <span title="${t('installedFolder')}">${icon('lock',14)}${h(wiz.directory)}</span>
+    <b>${th('installed')} ${h(installed_version)}</b>${icon('arrow')}<b>${th('packageVersion')} ${h(project.app.version)}</b>
+    <span title="${th('installedFolder')}">${icon('lock',14)}${h(wiz.directory)}</span>
   </div>
-  <div class="mode-options" role="radiogroup" aria-label="${t('operation')}">
+  <div class="mode-options" role="radiogroup" aria-label="${th('operation')}">
     ${choices.map(mode=>`<label>
       <input type="radio" data-action="mode" name="mode" value="${h(mode)}" ${wiz.mode===mode?'checked':''}>
-      <span><strong>${t(mode)}</strong><small>${t(mode+'Info')}</small></span>
+      <span><strong>${th(mode)}</strong><small>${th(mode+'Info')}</small></span>
     </label>`).join('')}
   </div>
-  ${wiz.mode==='rollback'?rollbackNotice()+check('agree-rollback',t('acceptRollback'),wiz.acceptRollback):''}`;
+  ${wiz.mode==='rollback'?rollbackNotice()+check('agree-rollback',th('acceptRollback'),wiz.acceptRollback):''}`;
 }
 const fixedDirectory=()=>isMachine() || !!wiz.detection;
 const canEditDirectory=()=>!fixedDirectory() && !wiz.probe?.locking && wiz.steps[wiz.step]?.kind==='directory';
@@ -274,7 +272,7 @@ function selectedIds() {
 }
 function selection() {
   const ids = selectedIds();
-  return project.modules.filter(m=>ids.has(m.id));
+  return wiz.project.modules.filter(m=>ids.has(m.id));
 }
 // Studio can infer a target from the manifest. The live wizard uses only
 // the host's offer after it has verified which files were actually installed.
@@ -303,7 +301,7 @@ function needsBuildConsent(modules=selection()) {
 }
 function insertVariables(value) {
   return String(value ?? '').replace(/\{(name|version|publisher|description|directory)\}/g,
-    (_, key) => key==='directory' ? wiz.directory : project.app[key] ?? '');
+    (_, key) => key==='directory' ? wiz.directory : wiz.project.app[key] ?? '');
 }
 function check(action,label,checked,disabled=false) {
   return `<label class="checkbox"><input type="checkbox" data-action="${h(action)}" ${checked?'checked':''} ${disabled?'disabled':''}><span>${label}</span></label>`;
@@ -313,8 +311,8 @@ function tlsFingerprints(tls) {
 }
 function sourceDetails(m) {
   return `<div class="build-details"><b>${h(m.name)}</b> · ${h(m.url)}
-    <pre>${t('fileHash')}  ${h(m.sha256)}</pre>
-    ${m.tls?`<div class="tls-review">HTTPS · ${t(m.tls.mode==='ca'?'tlsCa':'tlsServer')} · SHA-256
+    <pre>${th('fileHash')}  ${h(m.sha256)}</pre>
+    ${m.tls?`<div class="tls-review">HTTPS · ${th(m.tls.mode==='ca'?'tlsCa':'tlsServer')} · SHA-256
       ${tlsFingerprints(m.tls)}</div>`:''}
     ${m.kind==='build'?`<pre>${h(m.commands.map(cmd=>JSON.stringify(cmd)).join('\n'))}</pre>`:''}</div>`;
 }
@@ -322,48 +320,48 @@ function review() {
   const modules = selection();
   const downloads = modules.filter(m=>m.kind==='download');
   return `<dl class="review">
-    <dt>${t('destination')}</dt><dd>${h(wiz.directory)}</dd>
-    ${wiz.detection?`<dt>${t('operation')}</dt><dd class="operation"><strong>${h(operationLabel())}</strong>
-      ${wiz.mode==='rollback'?`<span title="${t('rollbackTitle')}">${icon('alert',16)}</span>`:''}</dd>`:''}
-    <dt>${t('items')}</dt><dd>${modules.map(m => h(m.name)).join(', ') || '—'}</dd>
-    <dt>${t('publisher')}</dt><dd>${h(project.app.publisher)}</dd>
+    <dt>${th('destination')}</dt><dd>${h(wiz.directory)}</dd>
+    ${wiz.detection?`<dt>${th('operation')}</dt><dd class="operation"><strong>${h(operationLabel())}</strong>
+      ${wiz.mode==='rollback'?`<span title="${th('rollbackTitle')}">${icon('alert',16)}</span>`:''}</dd>`:''}
+    <dt>${th('items')}</dt><dd>${modules.map(m => h(m.name)).join(', ') || '—'}</dd>
+    <dt>${th('publisher')}</dt><dd>${h(project.app.publisher)}</dd>
   </dl>
   ${certificate()}
-  ${downloads.length?`<details><summary>${t('sources')} (${downloads.length})</summary>
+  ${downloads.length?`<details><summary>${th('sources')} (${downloads.length})</summary>
     ${downloads.map(sourceDetails).join('')}</details>`:''}
   ${needsBuildConsent(modules) ? buildConsent() : ''}`;
 }
 function certificate() {
   return !host.certificate?'':`<details>
-    <summary>${t(host.trusted?'trusted':'untrusted')} · ${t('certificate')}</summary>
+    <summary>${th(host.trusted?'trusted':'untrusted')} · ${th('certificate')}</summary>
     <code>SHA-256  ${h(host.certificate)}</code></details>`;
 }
 function buildConsent() {
   const commands = selection().filter(m => m.kind==='build').map(sourceDetails).join('');
   return `<div class="permission">
-    <details><summary>${t('commands')}</summary>${commands}</details>
-    ${check('agree-build',t('allowBuild'),wiz.allowBuild)}
+    <details><summary>${th('commands')}</summary>${commands}</details>
+    ${check('agree-build',th('allowBuild'),wiz.allowBuild)}
   </div>`;
 }
 function wizardContents(step) {
   switch (step.kind) {
     case 'maintenance': return maintenance();
-    case 'license': return `<div class="license-text" role="region" aria-label="${t('license')}" tabindex="0"
+    case 'license': return `<div class="license-text" role="region" aria-label="${th('license')}" tabindex="0"
       aria-describedby="license-status">${h(insertVariables(step.body))}</div>
-      <div class="license-status" id="license-status" role="status">${icon('down',15)}${t('readTerms')}</div>
-      ${check('agree-license',t('accept'),wiz.acceptLicense,!wiz.licenseRead)}`;
+      <div class="license-status" id="license-status" role="status">${icon('down',15)}${th('readTerms')}</div>
+      ${check('agree-license',th('accept'),wiz.acceptLicense,!wiz.licenseRead)}`;
     case 'components': {
       const ids = selectedIds();
       const deps = new Set(selection().flatMap(m => m.depends));
-      return `${wiz.mode==='repair'?`<p>${t('fixedModules')}</p>`:''}<div class="module-options">${project.modules.map((m,i) =>
+      return `${wiz.mode==='repair'?`<p>${th('fixedModules')}</p>`:''}<div class="module-options">${wiz.project.modules.map((m,i) =>
         check('module:'+i, `<strong>${h(m.name)}</strong>
-          <small>${m.required?t('required')+' · ':deps.has(m.id)?t('dependency')+' · ':''}${t(m.kind)}${m.description?'  |  '+h(m.description):''}</small>`,
+          <small>${m.required?th('required')+' · ':deps.has(m.id)?th('dependency')+' · ':''}${th(m.kind)}${m.description?'  |  '+h(m.description):''}</small>`,
           ids.has(m.id),wiz.mode==='repair'||m.required||deps.has(m.id))).join('')}</div>`;
     }
-    case 'directory':return `<label class="field-name" for="location">${t('folder')}</label>
-      <div class="location"><input id="location" value="${h(wiz.directory)}" spellcheck="false" aria-describedby="detection" ${fixedDirectory()?'readonly':''}>
+    case 'directory':return `<label class="field-name" for="location">${th('folder')}</label>
+      <div class="location"><input id="location" value="${h(wiz.probe?.directory??wiz.directory)}" spellcheck="false" aria-describedby="detection" ${fixedDirectory()?'readonly':''}>
       ${fixedDirectory()?'':button('browse','open',t('browse'),t('choose'),'secondary',preview)}</div>
-      <div id="detection" aria-live="polite">${fixedDirectory()?icon('lock',15)+t(isMachine()?'fixedFolder':'installedFolder'):''}</div>`;
+      <div id="detection" aria-live="polite">${fixedDirectory()?icon('lock',15)+th(isMachine()?'fixedFolder':'installedFolder'):''}</div>`;
     case 'review': return review();
     case 'install': return `<div id="progress">${renderProgress()}</div>`;
     case 'welcome':return `<div class="publisher">${appIcon(22)}
@@ -374,7 +372,7 @@ function wizardContents(step) {
 function renderProgress() {
   const sample = host.mode==='studio' && !preview;
   const pct = sample ? 42 : wiz.percent;
-  return `<div class="meter-caption"><span>${t(wiz.error?'failed':wiz.done?'complete':'installing')}</span><b>${pct}%</b></div>
+  return `<div class="meter-caption"><span>${th(wiz.error?'failed':wiz.done?'complete':'installing')}</span><b>${pct}%</b></div>
     <div class="meter" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
     <pre class="events" aria-live="polite">${h(sample?t('preparing'):wiz.events.slice(-20).join('\n'))}</pre>`;
 }
@@ -382,26 +380,24 @@ function appIcon(size) {
   return host.icon_preview ? `<span class="app-icon" style="width:${size}px;height:${size}px" aria-hidden="true"></span>` : icon('modules',size);
 }
 function maximizeControl() {
-  const en=language()==='en';
   return host.mode==='wizard' && host.maximized
-    ? ['restore',en?'Restore':'이전 크기로 복원'] : ['maximize',en?'Maximize':'최대화'];
+    ? ['restore',t('restore')] : ['maximize',t('maximize')];
 }
 function windowControls() {
-  const en=language()==='en';
   const inPreview=host.mode==='studio';
   const [glyph,label]=maximizeControl();
   const grip=project.theme.resizable?`<span class="resize-grip" aria-hidden="true"
-    title="${en?'Drag to resize':'드래그하여 창 크기 조절'}" ${!inPreview && host.maximized?'hidden':''}>
+    title="${th('resize')}" ${!inPreview && host.maximized?'hidden':''}>
     <svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
       <path d="M6 21 21 6M12 21 21 12M18 21 21 18"/>
     </svg>
   </span>`:'';
   return `<div class="window-tools">
     <div class="drag-region" aria-hidden="true"></div>
-    <div class="window-actions" role="group" aria-label="${en?'Window controls':'창 제어'}">
-      ${button('window-minimize','minus','',en?'Minimize':'최소화','',inPreview)}
+    <div class="window-actions" role="group" aria-label="${th('windowControls')}">
+      ${button('window-minimize','minus','',t('minimize'),'',inPreview)}
       ${project.theme.resizable?button('window-maximize',glyph,'',label,'',inPreview):''}
-      ${button('window-close','close','',en?'Close':'닫기','',wiz.finishing)}
+      ${button('window-close','close','',t('close'),'',wiz.finishing)}
     </div>
   </div>${grip}`;
 }
@@ -438,7 +434,7 @@ function wizard(index) {
     poster&&theme.content_position==='left'&&'content-left'].filter(Boolean).join(' ');
   const pos=['left','right','center'].includes(theme.image_position)?theme.image_position:'auto';
   const bg=backdrop?`<div aria-hidden="true" class="backdrop ${theme.backdrop==='ferris'?'builtin':'custom'} ${theme.image_fit==='cover'?'cover':'contain'} pos-${pos}"></div>`:'';
-  return `<article lang="${language()}" class="${classes}" style="${h(styleVars(theme))}">
+  return `<article lang="${h(language())}" class="${classes}" style="${h(styleVars(theme))}">
     ${bg}
     ${theme.chromeless?windowControls():''}
     <aside>
@@ -451,6 +447,7 @@ function wizard(index) {
         ${poster?`<b class="poster-brand">${appIcon(19)}<span>${h(project.app.name)}</span></b>`:''}
         <span>${String(index+1).padStart(2,'0')} / ${String(steps.length).padStart(2,'0')}</span>
         <div>${steps.map((_,i)=>`<i class="${i<=index?'passed':''}"></i>`).join('')}</div>
+        ${index===0 && wiz.showLanguage?languageDropdown():''}
       </header>
       <section${step.kind==='license'?' class="license-page"':''}>
         <div>
@@ -465,7 +462,7 @@ function wizard(index) {
       </section>
       <footer>
         ${!finish ? button('cancel','',t(preview?'exit':'cancel')) : ''}
-        ${shortcut?check('desktop-shortcut',`<span title="${h(shortcut.name)}">${t('desktopShortcut')}</span>`,shortcut.checked!==false,wiz.finishing):''}
+        ${shortcut?check('desktop-shortcut',`<span title="${h(shortcut.name)}">${th('desktopShortcut')}</span>`,shortcut.checked!==false,wiz.finishing):''}
         <div class="spacer"></div>
         ${!finish && index>0 && (!installing || wiz.error) ? button('previous','left',t('previous')) : ''}
         ${installing && wiz.error?button('retry','refresh',t('retry'),t('retry'),'primary'):
@@ -492,16 +489,16 @@ function checkLicenseEnd() {
   const key=empty?'emptyTerms':reached?'termsRead':'readTerms';
   if(status.dataset.state!==key) {
     status.dataset.state=key;
-    status.innerHTML=icon(empty?'alert':reached?'check':'down',15)+t(key);
+    status.innerHTML=icon(empty?'alert':reached?'check':'down',15)+th(key);
     $('[data-action=agree-license]').disabled=!reached;
   }
 }
-function observeLicense() {
+function activateWizardPage() {
   licenseObserver.disconnect();
   const text=$('.license-text');
   if(!text) return;
   if(wiz.licenseRead) {
-    $('#license-status').innerHTML=icon('check',15)+t(wiz.acceptLicense?'termsAccepted':'termsRead');
+    $('#license-status').innerHTML=icon('check',15)+th(wiz.acceptLicense?'termsAccepted':'termsRead');
     return;
   }
   text.addEventListener('scroll',checkLicenseEnd,{passive:true});
@@ -512,7 +509,7 @@ function refreshWizard() {
   const el = $('#wizard');
   if (el) {
     el.innerHTML = wizard(wiz.step);
-    observeLicense();
+    activateWizardPage();
   }
 }
 function goTo(index) {
@@ -546,10 +543,12 @@ function showDetection() {
   const {directory,result,error,locking=false}=wiz.probe;
   const status=$('#detection');
   status.innerHTML=error?`<div class="wizard-error" role="alert">${h(error)}</div>`+button('detect','refresh',t('retry'))
-    : !directory.trim()?'': !result?t('checking'): result.installed_version?h(operationLabel(result,result.action)):t('fresh');
+    : !directory.trim()?'': !result?th('checking'): result.installed_version?h(operationLabel(result,result.action)):th('fresh');
   $('[data-action=next]').disabled=!result;
   $('#location').readOnly=locking;
   $('[data-action=browse]').disabled=locking;
+  const locale=$('#wizard-language');
+  if(locale) locale.disabled=locking;
   const previous=$('[data-action=previous]');
   if(previous) previous.disabled=locking;
 }
@@ -586,6 +585,10 @@ function lockedDirectory(data) {
   }
   wiz.probe=null;
   wiz.directory=data.data.directory;
+  if(!wiz.manualLanguage && data.data.language && data.data.language!==language()) {
+    useWizardLanguage(data.data.language);
+    send('language',{language:data.data.language});
+  }
   setDetection(data.data);
   goTo(0);
 }
@@ -624,6 +627,7 @@ function startInstall() {
     setTimeout(()=>{ if(preview && wiz===simulation && wiz.running) finishInstall(previewShortcut()); },950);
   } else {
     send('install',{directory:wiz.directory, modules:[...selectedIds()],
+      language:wiz.multilingual||host.language_explicit?language():undefined,
       acceptLicense:wiz.acceptLicense,allowBuild:wiz.allowBuild,mode:wiz.mode,accept_rollback:wiz.acceptRollback});
   }
 }
@@ -636,6 +640,23 @@ function finishInstall(shortcut) {
 }
 function wizardAction(key, arg, el) {
   switch(key) {
+    case 'language': {
+      if(!wiz.showLanguage || wiz.step!==0 || wiz.probe?.locking || wiz.running || wiz.done) return;
+      const tag=el.value;
+      if(!wizardLanguages().includes(tag)) return;
+      wiz.manualLanguage=true;
+      if(tag===language()) return;
+      useWizardLanguage(tag);
+      // An agreement, rollback or build consent cannot carry over to new text.
+      const selected=wiz.selection;
+      chooseMode(wiz.mode);
+      wiz.selection=selected;
+      if(host.mode==='wizard') send('language',{language:tag});
+      render();
+      if(wiz.probe) showDetection();
+      $('#wizard-language').focus({preventScroll:true});
+      break;
+    }
     case 'skip-shortcut':
     case 'window-close':return closeWindow();
     case 'window-minimize':case 'window-maximize':
@@ -661,7 +682,7 @@ function wizardAction(key, arg, el) {
     case 'agree-license':
       if(!wiz.licenseRead || el.disabled) return;
       wiz.acceptLicense=el.checked;
-      $('#license-status').innerHTML=icon('check',15)+t(wiz.acceptLicense?'termsAccepted':'termsRead');
+      $('#license-status').innerHTML=icon('check',15)+th(wiz.acceptLicense?'termsAccepted':'termsRead');
       $('[data-action=next]').disabled=!el.checked;
       break;
     case 'desktop-shortcut':
@@ -703,7 +724,7 @@ function wizardAction(key, arg, el) {
 }
 
 // Studio edits the same manifest as the CLI, preserving unedited fields.
-const tabs={design:'디자인',modules:'모듈',script:'스크립트',project:'프로젝트',json:'JSON'};
+const tabs={design:'디자인',modules:'모듈',translations:'다국어',script:'스크립트',project:'프로젝트',json:'JSON'};
 const isMsi=()=>project.package_format==='msi';
 const includesMsi=()=>buildBoth || isMsi();
 const buildFormats=()=>buildBoth?'EXE + MSI':isMsi()?'MSI':'EXE';
@@ -791,7 +812,7 @@ function previewFrame(index,id) {
   const chrome=project.theme.chromeless;
   return `<div class="preview-frame${chrome?' borderless':''}">
     ${chrome?'':`<div class="window-caption">${appIcon(16)}
-      <span>${h(project.app.name)} ${language()==='en'?'Setup':'설치'}</span><div class="spacer"></div>
+      <span>${h(project.app.name)} ${th('windowTitle')}</span><div class="spacer"></div>
       <div class="caption-actions${project.theme.resizable?'':' fixed'}" aria-hidden="true">${icon('minus',14)}${icon('maximize',14)}${icon('close',14)}</div></div>`}
     <div id="${id}" ${id==='canvas-view'?'inert':''}>${wizard(index)}</div>
   </div>`;
@@ -1026,8 +1047,9 @@ function appSettings() {
     <div class="cols">${field('app.name','제품 이름')+field('app.version',includesMsi()||isMachine()?'버전 · 최대 255.255.65535':'버전')+field('app.id','제품 ID')
       +field('app.publisher','게시자')+field('app.install_dir','기본 경로 · '+installBase()+' 하위')+field('script','설치 스크립트 파일')}</div>
     ${field('app.description','제품 설명','area')}
-    ${field('wizard_language','설치 마법사 언어','select','',{ko:'한국어',en:'English'})}
-    <small>기본 버튼과 안내 문구에 적용됩니다. 직접 입력한 제목, 본문, 버튼 문구와 모듈 이름은 그대로 표시됩니다.</small>
+    ${field('wizard_language','설치 마법사 기본 언어','select','',{ko:'한국어',en:'English'})}
+    <div class="row"><small>직접 작성한 원문은 그대로 유지됩니다. 설치 파일에 여러 언어를 넣으려면 다국어에서 번역을 추가하세요.</small>
+      ${button('manage-languages','translations','다국어','다국어 편집기 열기','outline')}</div>
   </section>`;
 }
 function windowsSettings() {
@@ -1190,6 +1212,276 @@ function moduleEditor() {
   </div></div>`;
 }
 
+// Keep translations keyed by purpose. The manifest's original strings and
+// executable settings stay unchanged when editing or previewing another locale.
+const translations=()=>project.localization?.translations??{};
+let translationTag='', languagePicker=null, translationView;
+function translationRows(model=project) {
+  const rows=[];
+  const add=(key,label,source)=>rows.push({key,label,source:source??''});
+  add('app.description','제품 설명',model.app.description);
+  let custom=0;
+  for(const step of model.steps) {
+    const repeated=step.kind==='custom', n=repeated?++custom:0;
+    const prefix='step.'+step.kind+(n?'.'+n:'');
+    const caption=kinds[step.kind]+(n?' '+n:'')+' · ';
+    add(prefix+'.title',caption+'제목',step.title);
+    add(prefix+'.body',caption+(step.kind==='license'?'전문':'본문'),step.body);
+    add(prefix+'.next',caption+'버튼',step.next);
+  }
+  for(const m of model.modules){
+    add('module.'+m.id+'.name',m.id+' · 모듈 이름',m.name);
+    add('module.'+m.id+'.description',m.id+' · 설명',m.description);
+  }
+  if(model.autoupdate?.notice.trim()) add('autoupdate.notice','자동 업데이트 안내',model.autoupdate.notice);
+  if(model===project)
+    for(const [key,text] of Object.entries(wizardText[model.wizard_language])) add('ui.'+key,'기본 UI',text);
+  return rows;
+}
+function templateStrings(tag) {
+  const fields=translationRows(host.language_templates[tag]);
+  return {...Object.fromEntries(fields.map(row=>[row.key,row.source])),
+    'step.license.title':wizardText[tag].license,'step.license.body':host.eula_templates[tag]};
+}
+function fillTranslations() {
+  const source=templateStrings(project.wizard_language), target=templateStrings(translationTag);
+  const {strings}=translations()[translationTag];
+  const rows=translationRows().filter(row=>target[row.key] && source[row.key]===row.source && !strings[row.key]?.trim());
+  if(!rows.length) return notice('기본 서식과 일치하는 미번역 문구가 없습니다.');
+  ask('기본 문구 채우기',`<p>원문이 기본 서식과 일치하는 미번역 문구 ${rows.length}개를 채우시겠습니까? 작성한 번역은 유지됩니다.</p>
+    <ul class="translation-fill">${rows.map(row=>`<li>${h(row.label)}</li>`).join('')}</ul>`,'채우기',()=>{
+    for(const {key} of rows) strings[key]=target[key];
+    remember();
+    render();
+  });
+}
+function languageHint() {
+  const fresh=project.localization.auto_detect?'Windows 표시 언어 → 영어 → 첫 언어 순으로 선택합니다.':'목록의 첫 언어를 사용합니다.';
+  return '새 설치는 '+fresh+' 유지 관리 시 저장한 언어를 우선합니다.';
+}
+function translationEditor() {
+  const locales=translations(), tags=Object.keys(locales);
+  if(!tags.includes(translationTag)) translationTag=tags[0]??'';
+  if(translationView?.tag!==translationTag) translationView={tag:translationTag,group:'content',query:'',missing:false,top:0};
+  const locale=locales[translationTag], source=project.wizard_language;
+  const nav=`<aside class="navigator language-nav">
+    ${sideHeader('설치 언어','add-language','언어 추가')}
+    <div class="language-source"><small>원문 · 기본 언어</small>
+      <strong>${h(wizardLocaleName(source))} <code>${h(source)}</code></strong>
+    </div>
+    <div class="nav-list">
+      ${tags.map(tag=>`<button data-action="language:${h(tag)}" class="nav-item ${translationTag===tag?'selected':''}" aria-pressed="${translationTag===tag}">
+        <span class="thumb">${icon('translations',18)}</span><span><strong>${h(locales[tag].name)}</strong><small>${h(tag)}</small></span></button>`).join('')}
+    </div>
+    ${locale?`<div class="language-flags">
+      ${host.language_templates?.[translationTag]?button('fill-language','copy','기본 문구 채우기','기본 서식과 일치하는 문구 번역','outline'):''}
+      ${field('localization.auto_detect','Windows 언어 감지','bool')}
+      ${field('localization.show_selector','첫 화면 언어 드롭다운','bool')}
+      <small id="language-hint">${h(languageHint())}</small>
+    </div>`:''}
+    <div class="actions">${button('import-language','open','JSON 가져오기','번역 JSON 가져오기')}</div>
+  </aside>`;
+  if(!locale) return nav+`<section class="sheet language-empty">
+    ${icon('translations',44)}<h2>여러 언어로 설치 화면 제공</h2>
+    <p>단계별 문구, 사용권 계약, 모듈 설명을 한 설치 파일에 담습니다.<br>언어를 추가한 뒤 원문 옆에 번역을 입력하세요.</p>
+    ${button('create-language','plus','첫 언어 추가','첫 언어 추가','primary')}</section>`;
+  return nav+`<section class="translation-editor">
+    <div class="language-toolbar">
+      <h2>${h(locale.name)}</h2> <code>${h(translationTag)}</code>
+      ${button('edit-language','project','','언어 이름 및 기본 UI 설정')+button('delete-language','trash','','이 언어 삭제','danger')}
+      <div class="spacer"></div>
+      ${button('export-language','save','JSON 내보내기','원문과 번역 JSON 내보내기','outline')}
+      ${button('preview-language','play','번역 미리 보기','선택한 언어로 설치 화면 미리 보기','outline')}
+    </div>
+    <div class="translation-tools">
+      <select id="translation-group" aria-label="번역 범위">
+        <option value="content">프로젝트 문구</option><option value="ui" ${translationView.group==='ui'?'selected':''}>기본 UI</option>
+      </select>
+      <input type="search" id="translation-search" value="${h(translationView.query)}" placeholder="원문, 번역, 키 검색" aria-label="번역 검색">
+      <label class="checkbox"><input type="checkbox" id="translation-missing" ${translationView.missing?'checked':''}>미번역만</label>
+      <div class="spacer"></div><strong id="translation-count"></strong>
+    </div>
+    <div class="translation-columns"><b>원문 · ${h(wizardLocaleName(source))}</b><b>번역 · ${h(locale.name)}</b></div>
+    <div class="sheet translation-list">
+      ${translationRows().map(({key,label,source:text})=>{
+        const terms=key==='step.license.body', ui=key.startsWith('ui.');
+        const fallback=ui?wizardText[locale.base][key.slice(3)]:'';
+        const value=locale.strings[key]??'', longest=[text,value,fallback];
+        const rows=terms?10:longest.some(s=>s.length>55||s.includes('\n'))?3:1;
+        return `<div class="translation-row" data-ui="${ui}">
+          <div><div class="translation-caption"><strong>${h(label)}</strong> <code>${h(key)}</code></div>
+          <div class="translation-original" dir="auto" lang="${h(source)}">${h(text)}</div></div>
+          <div><div class="translation-caption"><small></small>
+            ${terms?button('translated-terms','license',wizardLocaleName(locale.base)+' 기본 약관'):''}</div>
+            <textarea lang="${h(translationTag)}" dir="auto" data-translation="${h(key)}" aria-label="${h(label+' '+key)}"
+              placeholder="${h(fallback||'비워 두면 원문 사용')}" rows="${rows}">\n${h(value)}</textarea>
+          </div></div>`;
+      }).join('')}
+      <p id="translation-empty" hidden>조건에 맞는 문구가 없습니다.</p>
+    </div>
+    <small class="translation-help">번역이 비어 있으면 원문이나 기본 UI(${h(wizardLocaleName(locale.base))})를 표시합니다. {name}, {version} 같은 변수는 유지하세요.</small>
+  </section>`;
+}
+function filterTranslations(typing=false) {
+  const list=$('.translation-list');
+  if(!list) return;
+  const missing=$('#translation-missing').checked, query=$('#translation-search').value.trim().toLowerCase();
+  const ui=$('#translation-group').value==='ui';
+  const locale=translations()[translationTag], builtIn=translationTag.split('-')[0]===locale.base;
+  let total=0, done=0, visible=0;
+  for(const row of list.querySelectorAll('.translation-row')){
+    if(row.dataset.ui!==String(ui)){row.hidden=true; continue;}
+    const input=row.querySelector('textarea'), source=row.querySelector('.translation-original').textContent.trim();
+    const filled=!!input.value.trim(), fallback=ui && builtIn;
+    const needed=!filled && !fallback && !!source;
+    if(filled||source) total++;
+    if(filled||fallback) done++;
+    const status=row.querySelector('small');
+    const label=filled?'번역됨':fallback?'기본 제공':needed?'미번역':'선택 사항';
+    if(status.textContent!==label) status.textContent=label;
+    status.classList.toggle('missing',needed);
+    // Never remove the input under the user's caret while editing a filtered list.
+    if(!typing) row.hidden=(missing&&!needed) || (!!query&&![row.querySelector('strong').textContent,
+      source,input.value,input.dataset.translation,input.placeholder].some(v=>v.toLowerCase().includes(query)));
+    if(!row.hidden) visible++;
+  }
+  $('#translation-count').textContent=`${done} / ${total} · 미번역 ${total-done}`;
+  $('#translation-empty').hidden=!!visible;
+  if(!typing) list.scrollTop=0;
+}
+function languageIssue(tag,editing='') {
+  if(tag.length>35 || !/^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(tag)) return '언어 코드를 확인하세요. 예시 en, ja, fr-CA, zh-Hant';
+  if(tag===project.wizard_language) return '기본 언어는 원문에서 수정하세요.';
+  const tags=Object.keys(translations());
+  if(tags.some(k=>k!==editing && k.toLowerCase()===tag.toLowerCase())) return '이미 추가한 언어입니다.';
+  if(!editing && tags.length>=32) return '번역 언어는 최대 32개까지 추가할 수 있습니다.';
+  return '';
+}
+function saveLanguage(tag,translation,old='') {
+  project.localization??={auto_detect:true,show_selector:true,translations:{}};
+  if(old && old!==tag) delete translations()[old];
+  translations()[tag]=translation;
+  translationTag=tag;
+  remember();
+  render(false);
+  $('.language-nav .selected')?.scrollIntoView({block:'nearest'});
+}
+function languageDialog(editing) {
+  if(!editing && Object.keys(translations()).length>=32) return notice('번역 언어는 최대 32개까지 추가할 수 있습니다.');
+  const old=editing?translationTag:'', locale=translations()[old];
+  const presets=['en','ko','ja','zh-Hans','zh-Hant','de','es','fr','it','pt-BR','ru','vi','ar','hi','th','id'];
+  const choices=presets.filter(k=>!languageIssue(k,old));
+  const dialog=ask(editing?'언어 설정':'언어 추가',`<div class="language-dialog">
+    <label class="field">언어 코드<input id="language-code" type="text" list="locale-examples" maxlength="35" spellcheck="false" placeholder="en, ja, fr-CA">
+    <datalist id="locale-examples">${choices.map(tag=>`<option value="${tag}">${h(wizardLocaleName(tag))}</option>`).join('')}</datalist></label>
+    <label class="field">설치 화면에 표시할 이름<input id="language-name" type="text" maxlength="64" placeholder="언어 이름"></label>
+    <label class="field">미번역 기본 UI에 사용할 언어<select id="language-base"><option value="ko">한국어</option><option value="en">English</option></select></label>
+    <small>설치할 때 이 언어를 선택하면 번역한 문구가 표시됩니다. 직접 작성한 원문은 유지됩니다.</small></div>`,
+    editing?'적용':'추가',()=>saveLanguage(code.value.trim(),{name:name.value.trim(),base:base.value,strings:locale?.strings??{}},old));
+  const code=$('#language-code'),name=$('#language-name'),base=$('#language-base');
+  code.value=old||choices[0]||'';
+  const suggest=()=>{
+    const tag=code.value.trim();
+    if(languageIssue(tag,old)) return;
+    name.value=wizardLocaleName(tag);
+    base.value=tag.split('-')[0]==='ko'?'ko':'en';
+  };
+  if(locale){name.value=locale.name;base.value=locale.base;}
+  else suggest();
+  code.oninput=()=>{code.setCustomValidity('');if(!editing) suggest();};
+  name.oninput=()=>name.setCustomValidity('');
+  dialog.querySelector('form').addEventListener('submit',event=>{
+    if(event.submitter?.value!=='ok') return;
+    code.setCustomValidity(languageIssue(code.value.trim(),old));
+    name.setCustomValidity(name.value.trim()?'':'표시할 이름을 입력하세요.');
+    if(!code.reportValidity()||!name.reportValidity()) event.preventDefault();
+  });
+  code.focus();
+  code.select();
+}
+function importLanguage(data) {
+  const request=languagePicker;
+  languagePicker=null;
+  if(request!==project||preview||tab!=='translations') return;
+  if(!data.ok) return notice(data.message);
+  if(!data.data) return;
+  const {language:tag,name,base,strings:raw}=data.data;
+  if(typeof tag!=='string'||typeof name!=='string'||!name.trim()||name.length>64||!['ko','en'].includes(base)||
+     !raw||Array.isArray(raw)||typeof raw!=='object'||Object.values(raw).some(s=>typeof s!=='string'))
+    return notice('번역 파일 형식이 올바르지 않습니다.');
+  const old=Object.keys(translations()).find(k=>k.toLowerCase()===tag.toLowerCase());
+  const issue=languageIssue(tag,old);
+  if(issue) return notice(issue);
+  const valid=new Set(translationRows().map(row=>row.key));
+  const strings=Object.fromEntries(Object.entries(raw).filter(([,value])=>value.trim()));
+  const unknown=Object.keys(strings).find(key=>!valid.has(key)&&key!=='autoupdate.notice');
+  if(unknown!==undefined) return notice('현재 프로젝트에 없는 번역 키입니다. '+unknown);
+  const apply=()=>saveLanguage(tag,{name,base,strings},old);
+  if(old) ask('번역 바꾸기',`<p>${h(name)} (${h(tag)})의 기존 번역을 가져온 파일로 바꾸시겠습니까?</p>`,'바꾸기',apply);
+  else apply();
+}
+function languageAction(key,arg) {
+  const locale=translations()[translationTag];
+  if(busy && (key==='import-language'||key==='export-language')) return;
+  switch(key){
+    case 'add-language':case 'create-language':case 'edit-language':return languageDialog(key==='edit-language');
+    case 'language':translationTag=arg;return render(false);
+    case 'fill-language':return fillTranslations();
+    case 'import-language':
+      if(languagePicker) return;
+      languagePicker=project;
+      return send(key);
+    case 'delete-language':return ask('번역 삭제',`<p>${h(locale.name)} (${h(translationTag)})와 이 언어의 번역을 모두 삭제하시겠습니까?</p>`,'삭제',()=>{
+      delete translations()[translationTag];
+      if(!Object.keys(translations()).length) delete project.localization;
+      remember();
+      render(false);
+    });
+    case 'preview-language':
+      preview=true;
+      resetWizard(translationTag);
+      return render();
+    case 'translated-terms':{
+      const input=$('[data-translation="step.license.body"]');
+      const useTemplate=()=>{
+        input.value=host.eula_templates[locale.base];
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+        input.focus();
+      };
+      if(input.value.trim()) return ask('약관 번역 바꾸기','<p>입력한 번역을 기본 약관으로 바꾸시겠습니까?</p>','바꾸기',useTemplate);
+      return useTemplate();
+    }
+    case 'export-language':{
+      const source=Object.fromEntries(translationRows().map(row=>[row.key,row.source]));
+      source['autoupdate.notice']??='';
+      const blanks=Object.fromEntries(Object.keys(source).map(key=>[key,'']));
+      return send(key,{translation:{language:translationTag,name:locale.name,base:locale.base,source,strings:{...blanks,...locale.strings}}});
+    }
+  }
+}
+// Custom steps have ordinal keys. Capture their identities before insert,
+// reorder or removal so each translation follows its original step.
+function stepKeys() {
+  let custom=0;
+  return new Map(project.steps.map(s=>[s,'step.'+s.kind+(s.kind==='custom'?'.'+(++custom):'')]));
+}
+function remapTranslations(mapping,fields){
+  for(const {strings} of Object.values(translations())){
+    const moves={};
+    for(const [before,after] of mapping) if(before!==after) for(const field of fields){
+      const from=before+'.'+field;
+      if(!Object.hasOwn(strings,from)) continue;
+      if(after) moves[after+'.'+field]=strings[from];
+      delete strings[from];
+    }
+    Object.assign(strings,moves);
+  }
+}
+function remapSteps(before) {
+  const after=stepKeys();
+  remapTranslations([...before].map(([step,key])=>[key,after.get(step)]),['title','body','next']);
+}
+
 const hooks = ['beforeInstall','afterModule','afterInstall','migrateSettings','beforeUninstall'];
 function textEditor(isScript) {
   const text=isScript ? script : JSON.stringify(project,null,2);
@@ -1291,13 +1583,17 @@ function statusBar() {
   for (const action of ['save','validate','build','open','new']) {
     $('button[data-action="'+action+'"]').disabled=!!busy;
   }
+  for(const file of document.querySelectorAll('[data-action="import-language"],[data-action="export-language"]'))
+    file.disabled=!!busy;
 }
 function studio() {
   const body=tab==='design'?navigatorPanel()+canvas()+inspector():
+    tab==='translations'?translationEditor():
     tab==='modules'?navigatorPanel()+moduleEditor():tab==='project'?projectEditor():textEditor(tab==='script');
   return `<div class="studio">${topbar()}<div class="workspace">${rail()}${body}</div>${status()}${logPanel()}</div>`;
 }
 function render(keepScroll=true) {
+  if(translationView && $('.translation-list')) translationView.top=$('.translation-list').scrollTop;
   const scroll=['.inspector','.nav-list','.sheet'].map(sel=>[sel,$(sel)?.scrollTop||0]);
   if (host.mode==='wizard') {
     app.innerHTML=`<div id="wizard">${wizard(wiz.step)}</div>`;
@@ -1307,6 +1603,11 @@ function render(keepScroll=true) {
       ${previewFrame(wiz.step,'wizard')}</div>`;
   } else {
     app.innerHTML=studio();
+    if(tab==='translations' && $('.translation-list')) {
+      filterTranslations();
+      $('.translation-list').scrollTop=translationView.top;
+      $('.language-nav .selected')?.scrollIntoView({block:'nearest'});
+    }
     if(keepScroll) for(const [sel,top] of scroll) if($(sel)) $(sel).scrollTop=top;
     $('.project-sheet')?.addEventListener('scroll',updateProjectNav);
     updateProjectNav();
@@ -1316,12 +1617,12 @@ function render(keepScroll=true) {
     $('#code')?.addEventListener('scroll',syncEditor);
     renderLog();
   }
-  observeLicense();
+  activateWizardPage();
 }
 function updatePreview() {
   if ($('#canvas-view')) {
     $('#canvas-view').innerHTML=wizard(page);
-    observeLicense();
+    activateWizardPage();
     const title=$('.nav-item.selected small');
     if (title) title.textContent=insertVariables(project.steps[page].title);
   }
@@ -1347,7 +1648,7 @@ function ask(title,contents,accept,callback) {
   dialog.id='prompt';
   if(host.mode==='wizard'||preview) dialog.lang=language();
   dialog.innerHTML=`<h3>${h(title)}</h3>${contents}<form method="dialog">
-    ${callback?`<button value="cancel" autofocus>${dialogText('cancel')}</button>`:''}<button value="ok" class="primary">${h(accept)}</button></form>`;
+    ${callback?`<button value="cancel" autofocus>${h(dialogText('cancel'))}</button>`:''}<button value="ok" class="primary">${h(accept)}</button></form>`;
   app.append(dialog);
   dialog.addEventListener('close',()=>{
     dialog.remove();
@@ -1370,7 +1671,7 @@ function closeWindow(confirmShortcut=false) {
     resetWizard();
     render();
   } else if(host.mode==='studio') confirmDiscard(()=>send('quit'));
-  else if(wiz.running) ask(t('stop'),`<p>${t('stopQuestion')}</p>`,t('stop'),()=>send('cancel'));
+  else if(wiz.running) ask(t('stop'),`<p>${th('stopQuestion')}</p>`,t('stop'),()=>send('cancel'));
   else if(wiz.done && wiz.desktopShortcut) {
     if(wiz.finishing) return;
     // After a shortcut error only an explicit Retry may write again.
@@ -1451,10 +1752,12 @@ function move(from,to) {
     to=Math.min(to,list.length-3);
   }
   if(to<0||to>=list.length||from===to) return;
+  const before=stepKeys();
   list.splice(to,0,list.splice(from,1)[0]);
   if(tab==='design') {
     page=to;
     placeLicense();
+    remapSteps(before);
   }
   else item=to;
   remember();
@@ -1463,6 +1766,7 @@ function move(from,to) {
 }
 function addStep(kind) {
   if(kind==='license' && project.steps.some(s=>s.kind==='license')) return;
+  const before=stepKeys();
   const index=project.steps.findIndex(s=>s.kind==='install');
   page=kind==='finish'?project.steps.length:
     kind==='install'?Math.max(0,project.steps.length-1):
@@ -1470,6 +1774,7 @@ function addStep(kind) {
   const body=kind==='license'?host.eula_templates[language()]:'';
   project.steps.splice(page,0,{kind,title:t(kind),body,next:''});
   placeLicense();
+  remapSteps(before);
 }
 function addModule() {
   let n=1;
@@ -1512,6 +1817,9 @@ function studioAction(key,arg,idx) {
     return;
   }
   menuOpen=key==='menu'?!menuOpen:false;
+  if(key==='manage-languages') return studioAction('tab','translations');
+  if(tab==='translations' && (key.endsWith('-language')||key==='language'||key==='translated-terms'))
+    return languageAction(key,arg);
   switch(key) {
     case 'new':case 'open':return confirmDiscard(()=>send(key));
     case 'undo':case 'redo':return undo(key==='undo'?-1:1);
@@ -1574,14 +1882,18 @@ function studioAction(key,arg,idx) {
       break;
     }
     case 'up':case 'down':return move(current,current+(key==='up'?-1:1));
-    case 'remove':
+    case 'remove':{
+      const before=stepKeys();
+      if(!design) remapTranslations([['module.'+list[current].id,null]],['name','description']);
       list.splice(current,1);
       if(design) {
         page=Math.max(0,Math.min(current,list.length-1));
         placeLicense();
+        remapSteps(before);
       }
       else item=Math.max(0,Math.min(current,list.length-1));
       break;
+    }
     case 'smaller':case 'larger':case 'fit':
       zoom=key==='fit'?0:Math.min(1.5,Math.max(.25,parseFloat($('#zoom').textContent)/100+(key==='smaller'?-.1:.1)));
       return updateCanvas();
@@ -1671,6 +1983,22 @@ document.addEventListener('input',e=>{
     updateLines();
     return;
   }
+  if(tab==='translations' && !preview) {
+    if(el.dataset.translation) {
+      const key=el.dataset.translation, strings=translations()[translationTag].strings;
+      if(el.value.trim()) strings[key]=el.value;
+      else delete strings[key];
+      remember(translationTag+':'+key);
+      filterTranslations(true);
+      return;
+    }
+    if(el.closest('.translation-tools')) {
+      translationView.group=$('#translation-group').value;
+      translationView.query=$('#translation-search').value;
+      translationView.missing=$('#translation-missing').checked;
+      return filterTranslations();
+    }
+  }
   if (el.hasAttribute('data-command')) {
     try {
       const args=JSON.parse(el.value);
@@ -1706,6 +2034,16 @@ document.addEventListener('input',e=>{
     el.value=obj[key];
     return notice('서비스와 드라이버는 모든 사용자 범위에서만 배포할 수 있습니다. 현재 사용자로 변경하려면 먼저 서비스와 드라이버 항목을 삭제하세요.');
   }
+  if(path==='wizard_language' && Object.hasOwn(translations(),value)) {
+    el.value=obj[key];
+    return notice('이미 번역을 등록한 언어입니다. 해당 번역을 JSON으로 내보내고 삭제한 뒤 기본 언어를 변경하세요.');
+  }
+  if(path==='modules.'+item+'.id' && Object.keys(translations()).length){
+    const duplicate=project.modules.some(m=>m!==obj&&m.id.toLowerCase()===value.toLowerCase());
+    el.setCustomValidity(duplicate?'이미 사용 중인 모듈 ID입니다.':!value?'모듈 ID를 입력하세요.':'');
+    if(!el.validity.valid) return;
+    remapTranslations([['module.'+obj.id,'module.'+value]],['name','description']);
+  }
   if (key==='kind') changeSource(obj,value);
   if(key==='start' && value==='disabled') obj.start_on_install=false;
   obj[key]=value;
@@ -1720,6 +2058,7 @@ document.addEventListener('input',e=>{
       button.setAttribute('aria-pressed',String(presets[i].name===name)));
   }
   if(path==='app.name') $('.file').textContent=value;
+  if(path==='localization.auto_detect') $('#language-hint').textContent=languageHint();
   if(key==='url') $('#tls-policy').innerHTML=tlsPolicy(value);
   if(path.startsWith('shortcuts.')) $('[data-bind="autoupdate.executable"]').placeholder=restartHint();
   if(key==='name'&&tab==='modules') $('.nav-item.selected strong').textContent=value;
@@ -1743,6 +2082,9 @@ document.addEventListener('input',e=>{
   updatePreview();
 });
 document.addEventListener('change',e=>{
+  if(e.target.id==='wizard-language' && (preview || host.mode==='wizard')) {
+    return wizardAction('language',null,e.target);
+  }
   if(e.target.dataset.action && ['checkbox','radio'].includes(e.target.type)) {
     const [key,arg]=e.target.dataset.action.split(':');
     wizardAction(key,arg,e.target);
@@ -1830,10 +2172,16 @@ window.receive = data => {
       project.scope??='user';
       project.msi_ignore_script??=false;
       project.autoupdate={...autoUpdateDefaults,...project.autoupdate};
+      if(project.localization) {
+        project.localization={auto_detect:true,show_selector:true,translations:{},...project.localization};
+        for(const locale of Object.values(translations())) locale.strings??={};
+      }
+      translationTag='';
+      translationView=null;
+      languagePicker=null;
       host.machine=isMachine();
     }
     autoSources=iconInputs();
-    document.documentElement.lang=host.mode==='wizard'?language():'ko';
     const partial=project.app.install_dir.replaceAll('/','\\');
     if (partial && host.directory?.endsWith(partial)) host.base=host.directory.slice(0,-partial.length);
     script=data.script||'';
@@ -1901,6 +2249,11 @@ window.receive = data => {
       updatePreview();
       const row=$('[data-asset=icon]');
       if(row) row.outerHTML=iconSettings();
+    } else if(data.action==='import-language' && host.mode==='studio') {
+      return importLanguage(data);
+    } else if(data.action==='export-language' && host.mode==='studio') {
+      if(!data.ok) return notice(data.message);
+      if(data.data) log('번역 JSON 내보내기 완료','',true);
     } else if(data.action==='import-eula' && host.mode==='studio') {
       if(!data.ok) return notice(data.message);
       if(data.data) replaceLicense(data.data,true);

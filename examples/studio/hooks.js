@@ -3,7 +3,12 @@ function beforeInstall(ctx) {
 }
 
 function afterModule(ctx) {
-  log(ctx.module === 'guide' ? '설명서를 준비했습니다.' : 'Studio를 준비했습니다.');
+  const guide = ctx.module === 'guide';
+  if (ctx.language === 'en') {
+    log(guide ? 'User guide ready.' : 'Studio ready.');
+  } else {
+    log(guide ? '설명서를 준비했습니다.' : 'Studio를 준비했습니다.');
+  }
 }
 
 function afterInstall(ctx) {
@@ -13,5 +18,5 @@ function afterInstall(ctx) {
 }
 
 function beforeUninstall(ctx) {
-  log('설치한 Studio 파일을 확인하고 있습니다.');
+  log(ctx.language === 'en' ? 'Checking installed Studio files.' : '설치한 Studio 파일을 확인하고 있습니다.');
 }

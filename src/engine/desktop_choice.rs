@@ -49,7 +49,7 @@ fn finish(
             .context("missing installation folder")?,
     );
     let offer = &result["desktop_shortcut"];
-    let _lock = lock_destination(dir)?;
+    let _lock = lock_destination(dir, "다른 설치 작업이 진행 중입니다.")?;
     maintenance::check_path(dir)?;
     let path = dir.join(RECEIPT);
     reject_link(&path)?;

@@ -37,7 +37,8 @@ rsi verify $result.msi.output
 | `settings.files` | [유지할 설정 파일](maintenance.md)의 설치 후 상대 경로 배열. 예시 `["config/preferences.json", "settings.ini"]` |
 | `autoupdate` | [현재 사용자 자동 업데이트](autoupdate.md) 후 다시 실행할 `executable`, `args`와 선택 공지 `notice`, 종료 정책 `timeout_secs`, `force_close` |
 | `app` | 고유한 `id`, 표시용 `name`, SemVer `version`, `publisher`, `description`, 기본 설치 하위 폴더 `install_dir`. MSI를 포함하는 빌드는 게시자와 숫자로만 구성된 `major.minor.patch` 버전(최대 `255.255.65535`) 필요 |
-| `wizard_language` | 기본 마법사 UI에 사용할 `ko` 또는 `en` |
+| `wizard_language` | 프로젝트 원문과 기본 마법사 언어. `ko` 또는 `en` |
+| `localization` | [다국어 설치](languages.md)에 사용할 `translations`와 Windows 표시 언어 감지(`auto_detect`), 첫 화면의 언어 드롭다운(`show_selector`) 설정. CLI에서 `rsi language`로 번역 JSON을 내보내거나 가져오기 |
 | `icon` | 설치 프로젝트 안의 ICO 또는 PNG 경로. 생략하거나 빈 문자열이면 [앱 EXE에서 자동 선택](themes.md) |
 | `theme` | `accent`, `background`, `foreground`, `sidebar`는 #RRGGBB, `layout`은 `sidebar`·`top`·`minimal`·`poster`, `radius`는 0–40, `font`는 설치 PC의 글꼴 |
 | `theme.chromeless` | 설치 마법사의 기본 창 테두리와 제목 표시줄을 숨기려면 `true`. 기본값은 `false` |

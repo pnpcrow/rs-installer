@@ -12,7 +12,7 @@ const eula_templates=Object.fromEntries(['ko','en'].map(lang=>[lang,
   fs.readFileSync('templates/eula.'+lang+'.txt','utf8').replace(/\r\n?/g,'\n').trimEnd()]));
 const studioIcon='data:image/png;base64,'+fs.readFileSync('artwork/studio.png').toString('base64');
 const html = read('index.html').replace('<!--STYLE-->',()=>read('studio.css'))
-  .replace('/*SCRIPT*/',()=>read('studio.js').replace('/*FERRIS_WEBP*/',art).replace('/*THEME_PRESETS*/[]',themes)
+  .replace('/*SCRIPT*/',()=>read('studio.js').replace('/*WIZARD_TEXT*/{}',read('wizard-text.json')).replace('/*FERRIS_WEBP*/',art).replace('/*THEME_PRESETS*/[]',themes)
     .replace('/*STUDIO_MARK*/',fs.readFileSync('artwork/studio.svg','utf8')));
 
 // Set RSI_TEST_CLI to a built rsi.exe for a native serialization check. No

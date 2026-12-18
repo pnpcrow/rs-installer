@@ -1,6 +1,6 @@
 [package]
 name = "rs-installer"
-version = "0.10.1"
+version = "0.11.0"
 edition = "2024"
 description = "Visual Windows installer authoring, packaging and runtime"
 default-run = "rsi"
@@ -40,7 +40,7 @@ rfd = "0.15"
 tao = "0.38"
 wry = "0.58"
 winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_WinTrust", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_Devices_DeviceAndDriverInstallation", "Win32_System_SystemInformation", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Security", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_WinTrust", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_Devices_DeviceAndDriverInstallation", "Win32_System_SystemInformation", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Security", "Win32_System_LibraryLoader"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_StationsAndDesktops", "Win32_Graphics_Gdi"] }

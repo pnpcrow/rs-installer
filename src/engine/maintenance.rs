@@ -14,6 +14,8 @@ pub enum Operation {
 #[derive(Debug, Serialize)]
 pub struct Detection {
     pub installed_version: Option<String>,
+    #[serde(skip)]
+    pub previous_language: Option<String>,
     pub action: Operation,
     pub choices: Vec<Operation>,
     pub warning: Option<String>,
@@ -61,6 +63,7 @@ pub fn detection(
     });
     Ok(Detection {
         installed_version,
+        previous_language: None,
         action,
         choices,
         warning,
@@ -203,6 +206,7 @@ pub(super) fn inspect(
             "기존 설치의 앱 ID 또는 서명자가 다릅니다."
         );
         let mut state = detection(p, Some(r.project.app.version.clone()), r.modules.clone())?;
+        state.previous_language.clone_from(&r.language);
         if state.action == Operation::Repair {
             let mut missing = std::collections::BTreeSet::new();
             for file in r.files.keys() {

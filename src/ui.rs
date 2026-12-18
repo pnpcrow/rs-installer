@@ -37,7 +37,7 @@ mod desktop {
     use crate::{
         assets,
         engine::{self, Operation},
-        eula, icons, model, native_msi, package,
+        eula, icons, localization, model, native_msi, package,
         project::{self, SourceProject},
     };
     use anyhow::{Context, bail, ensure};
@@ -258,9 +258,6 @@ mod desktop {
                 p.theme.backdrop != "image" || background.is_some(),
                 "Missing installer background"
             );
-            if let Some(lang) = &w.options.language {
-                p.wizard_language.clone_from(lang);
-            }
             if let Some(ids) = &w.options.modules {
                 p.resolve(Some(ids))?;
                 for m in &mut p.modules {
@@ -274,11 +271,13 @@ mod desktop {
             } else {
                 engine::detect_exe(&p, &dir, signature["certificate_sha256"].as_str())?
             };
+            let language = engine::language(w.project(), &w.options, &detection)?;
             if detection.installed_version.is_some() {
                 w.installed_dir = Some(dir.clone());
             }
             return Ok(
                 json!({"type":"init","mode":"wizard","directory":dir,"project":p,
+                "language":language,"language_explicit":w.options.language.is_some(),
                 "background_preview":background,"icon_preview":icon,
                 "detection":detection,"requested_mode":w.options.mode,"requested_modules":w.options.modules,
                 "trusted":signature["trusted"],"certificate":signature["certificate_sha256"]}),
@@ -289,6 +288,8 @@ mod desktop {
         Ok(
             json!({"type":"init","mode":"studio","root":root,"directory":src.project.directory().unwrap_or_default(),
             "eula_templates":{"ko":eula::template("ko"),"en":eula::template("en")},
+            "language_templates":{"ko":project::language_template("ko")?,"en":project::language_template("en")?},
+            "display_language":localization::display_language(),
             "icon_preview":previews["icon_preview"], "background_preview":previews["background_preview"],
             "studio_theme":studio_theme(&model::data_home()?),"project":src.project,"script":src.script}),
         )
@@ -325,6 +326,19 @@ mod desktop {
         let picker = FileDialog::new().set_directory(&*root);
         let path = match action {
             "open" if studio => picker.add_filter("installer.json", &["json"]).pick_file(),
+            "import-language" if studio => {
+                picker.add_filter("번역 파일 (JSON)", &["json"]).pick_file()
+            }
+            "export-language" if studio => {
+                let tag = msg["translation"]["language"]
+                    .as_str()
+                    .context("missing language")?;
+                ensure!(localization::valid_tag(tag), "invalid language tag");
+                picker
+                    .add_filter("번역 파일 (JSON)", &["json"])
+                    .set_file_name(format!("translation.{tag}.json"))
+                    .save_file()
+            }
             "import-eula" if studio => picker
                 .add_filter("사용권 계약 (UTF-8 텍스트)", &["txt", "md"])
                 .pick_file(),
@@ -350,6 +364,11 @@ mod desktop {
             return Ok(response(action, Ok(Value::Null)));
         };
         match action {
+            "import-language" => Ok(response(action, Ok(localization::read_file(&path)?))),
+            "export-language" => {
+                localization::write_file(&path, msg["translation"].clone())?;
+                Ok(response(action, Ok(json!(path))))
+            }
             "import-eula" => Ok(response(action, Ok(json!(eula::read_text(&path)?)))),
             "import-tls" => {
                 let mode = serde_json::from_value(msg["mode"].clone())?;
@@ -435,6 +454,7 @@ mod desktop {
             )?
         };
         let mut detected = json!(found);
+        detected["language"] = json!(engine::language(w.project(), &w.options, &found)?);
         if confirm {
             // Keystrokes only probe. Recheck on Next before accepting a
             // maintenance operation and locking the folder for this session.
@@ -452,6 +472,22 @@ mod desktop {
 
     fn install_options(w: &Wizard, msg: &Value) -> Result<Options> {
         let mut options = w.options.clone();
+        if let Some(value) = msg.get("language") {
+            let tag = value.as_str().context("invalid language")?;
+            let lang = localization::resolve(w.project(), Some(tag), None)?;
+            if options.language.is_some() {
+                ensure!(
+                    localization::resolve(w.project(), options.language.as_deref(), None)? == lang,
+                    "language was specified on the command line"
+                );
+            }
+            options.language = Some(lang);
+        } else {
+            ensure!(
+                w.project().localization.translations.is_empty(),
+                "missing installer language"
+            );
+        }
         let dir = requested_directory(msg)?;
         let mode: Operation = serde_json::from_value(msg["mode"].clone())?;
         ensure!(mode != Operation::Uninstall, "invalid install mode");
@@ -487,6 +523,15 @@ mod desktop {
     ) -> Result<Value> {
         let mut bundle = Bundle::open(&exe)?;
         bundle.msi = msi;
+        let cancelled = localization::text(
+            &bundle.source.project,
+            options
+                .language
+                .as_ref()
+                .unwrap_or(&bundle.source.project.wizard_language),
+            "cancelled",
+        )
+        .to_owned();
         let mut file = log
             .map(|path| fs::File::options().create(true).append(true).open(path))
             .transpose()?;
@@ -495,7 +540,7 @@ mod desktop {
             Operation::Install,
             options,
             &mut |percent, status| {
-                ensure!(!cancel.load(Ordering::Relaxed), "설치를 취소했습니다.");
+                ensure!(!cancel.load(Ordering::Relaxed), "{cancelled}");
                 let event = json!({"type":"progress","percent":percent,"message":status});
                 if let Some(f) = &mut file {
                     writeln!(f, "{event}")?;
@@ -522,6 +567,7 @@ mod desktop {
 
     fn webview_html() -> Result<String> {
         let script = include_str!("../ui/studio.js")
+            .replacen("/*WIZARD_TEXT*/{}", localization::WIZARD_TEXT, 1)
             .replacen("/*STUDIO_MARK*/", include_str!("../artwork/studio.svg"), 1)
             .replacen(PRESETS_SLOT, project::THEMES, 1)
             .replacen(IMAGE_SLOT, &STANDARD.encode(FERRIS_WEBP), 1);
@@ -588,11 +634,12 @@ mod desktop {
         let mut events = EventLoopBuilder::<Message>::with_user_event().build();
         let title = if let Some(w) = &wizard {
             let p = &w.bundle.source.project;
-            if w.options.language.as_ref().unwrap_or(&p.wizard_language) == "en" {
-                format!("{} Setup", p.app.name)
-            } else {
-                format!("{} 설치", p.app.name)
-            }
+            let tag = initial["language"].as_str().unwrap_or(&p.wizard_language);
+            format!(
+                "{} {}",
+                p.app.name,
+                localization::text(p, tag, "windowTitle")
+            )
         } else {
             "RS Installer Studio".to_owned()
         };
@@ -716,6 +763,18 @@ mod desktop {
                             }
                         }
                         _ if busy => {}
+                        "language" if !studio => {
+                            let p = wizard.as_ref().unwrap().project();
+                            if let Some(tag) = msg["language"].as_str()
+                                && let Ok(lang) = localization::resolve(p, Some(tag), None)
+                            {
+                                window.set_title(&format!(
+                                    "{} {}",
+                                    p.app.name,
+                                    localization::text(p, &lang, "windowTitle")
+                                ));
+                            }
+                        }
                         "detect" | "lock-directory" if !studio => {
                             let result =
                                 detect(wizard.as_mut().unwrap(), &msg, action == "lock-directory");
@@ -732,10 +791,12 @@ mod desktop {
                         }
                         "browse" if !wizard.as_ref().is_some_and(Wizard::can_browse) => {}
                         "open" | "new" | "pick" | "pick-asset" | "import-eula" | "import-tls"
-                        | "browse" => match dialog(&action, &msg, &mut root, studio) {
-                            Ok(data) => reply(&data),
-                            Err(e) => reply(&response(&action, Err(e))),
-                        },
+                        | "import-language" | "export-language" | "browse" => {
+                            match dialog(&action, &msg, &mut root, studio) {
+                                Ok(data) => reply(&data),
+                                Err(e) => reply(&response(&action, Err(e))),
+                            }
+                        }
                         "save" | "validate" | "build" if studio => {
                             busy = true;
                             let send = worker.clone();
@@ -903,6 +964,8 @@ mod desktop {
             assert!(FERRIS_WEBP.starts_with(b"RIFF") && &FERRIS_WEBP[8..12] == b"WEBP");
             assert!(!html.contains(IMAGE_SLOT));
             assert!(!html.contains(PRESETS_SLOT));
+            assert!(!html.contains("/*WIZARD_TEXT*/{}"));
+            assert_eq!(html.matches(localization::WIZARD_TEXT).count(), 1);
             assert_eq!(html.matches(project::THEMES).count(), 1);
             assert_eq!(html.matches(&STANDARD.encode(FERRIS_WEBP)).count(), 1);
             Ok(())

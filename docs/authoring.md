@@ -19,7 +19,7 @@ rsi verify $result.msi.output
 
 | 설치 범위 | 설치 경로 | 지원 기능 |
 | --- | --- | --- |
-| `user` · 현재 사용자 | 기본값 `%LOCALAPPDATA%\Programs\<app.install_dir>`, 변경 가능 | 로컬 파일, OTA 다운로드, 소스 빌드, JavaScript 훅, 앱 자동 업데이트, HKCU |
+| `user` · 현재 사용자 | 기본값 `%LOCALAPPDATA%\Programs\<app.install_dir>`, 새로 설치할 때만 변경 가능 | 로컬 파일, OTA 다운로드, 소스 빌드, JavaScript 훅, 앱 자동 업데이트, HKCU |
 | `machine` · 모든 사용자 | `%ProgramFiles%\<app.install_dir>`로 고정 | Windows Installer가 관리자 권한으로 로컬 파일과 HKLM을 배포하고 서비스 등록과 드라이버 파일 배포를 처리 |
 
 모든 사용자용 설치는 사용자 지정 JavaScript를 실행하지 않습니다. 훅이 필요 없는 프로젝트는 기본 예제를 그대로 두거나 스크립트를 비워 두세요. 사용자 지정 코드를 프로젝트에 보관하면서 배포에서 제외하려면 `msi_ignore_script`를 `true`로 설정합니다. [드라이버 저장소 등록](drivers.md)은 별도의 관리자 작업입니다.
@@ -106,7 +106,7 @@ rsi set .\Notes /shortcuts '[{"location":"start_menu","name":"Notes","path":"bin
 두 형식에 같은 옵션을 전달하려면 `rsi install .\setup.exe` 또는 `rsi install .\setup.msi`를 사용합니다. 생성한 설치 EXE 자체도 `install`, `repair`, `uninstall`, `plan`, `verify`, `prefetch`를 지원합니다. 이때 EXE 경로 인수는 생략합니다. Windows GUI 실행 파일의 종료 코드와 출력을 수집할 때는 프로세스가 끝날 때까지 기다리고 출력을 리디렉션하거나 `rsi.exe`로 호출하세요. [Windows Installer 전용 옵션](msi.md)은 별도로 설명합니다.
 
 - `--modules a,b`는 기본 선택을 대체합니다. 필수 요소와 전이 의존성은 항상 추가합니다. 복구·제거는 설치 기록에 따릅니다.
-- `--dir 폴더`는 현재 사용자용 앱의 설치 경로를 지정합니다. 생략하면 등록된 설치 경로나 기본 경로를 조회합니다. Windows에 등록하지 않은 사용자 지정 경로는 다시 지정하세요. 모든 사용자용 설치에서는 경로를 변경할 수 없습니다.
+- `--dir 폴더`로 현재 사용자용 앱을 처음 설치할 위치를 지정합니다. 생략하면 등록된 설치 경로나 기본 경로를 조회합니다. [유지 관리](maintenance.md)에서는 기존 설치 경로만 사용할 수 있습니다. Windows에 등록하지 않은 사용자 지정 폴더는 `--dir`로 다시 지정하세요. 모든 사용자용 설치는 경로가 고정됩니다.
 - `--var key=value` 형식의 키는 영문자·숫자로 시작하는 ASCII 식별자여야 합니다. 예를 들어 `--var channel=beta`를 전달하면 `ctx.variables.channel`에서 읽습니다. 여러 번 지정할 수 있고 설치 기록에 저장되므로 비밀값을 전달하지 마세요.
 - `--accept-license`, `--allow-build`는 무인 실행에서 동의를 명시합니다. 리페어는 기존 약관 동의를 유지합니다. 소스 빌드를 다시 실행하는 경우 빌드 동의가 필요합니다. 기본 임시 다운로드와 빌드 파일은 작업 종료 시 정리합니다. 캐시를 재사용하려면 [`prefetch`, `--cache`, `--offline`](remote.md)을 사용하세요.
 - `--certificate-sha256`으로 배포자 인증서를 고정하고 `--require-trusted`로 로컬 신뢰 검사도 요구합니다. [인증서 운영](signing.md) 지침을 확인하세요.

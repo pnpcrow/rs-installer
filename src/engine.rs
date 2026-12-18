@@ -17,6 +17,8 @@ mod maintenance;
 mod settings;
 #[cfg(windows)]
 pub use desktop_choice::finish_desktop;
+#[cfg(windows)]
+pub(crate) use maintenance::fixed_directory;
 pub use maintenance::{Detection, Operation, detect_exe, detection, directory, select_operation};
 use std::{
     collections::BTreeMap,
@@ -40,7 +42,7 @@ pub struct Options {
     /// Non-secret script input, repeated as --var name=value
     #[arg(long="var",value_parser=parse_variable)]
     pub variables: Vec<(String, String)>,
-    /// Absolute or relative installation directory
+    /// Installation directory. Maintenance must use the existing location.
     #[arg(long)]
     pub dir: Option<PathBuf>,
     /// Select optional module IDs in addition to required modules

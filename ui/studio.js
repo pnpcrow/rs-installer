@@ -34,6 +34,7 @@ const paths = {
   license:'M5 3h10l4 4v14H5zM9 11h6m-6 4h6M14 3v5h5',
   components:'M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h7v7h-7z',
   directory:'M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2z',
+  lock:'M7 10V7a5 5 0 0 1 10 0v3M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2M12 14v3',
   review:'M4 5l2 2 3-4M4 12l2 2 3-4m-5 9 2 2 3-4M13 5h7m-7 7h7m-7 7h7',
   install:'M12 2v13m-5-5 5 5 5-5M3 15v5h18v-5',
   finish:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7.5 12l3 3 6-6',
@@ -97,7 +98,7 @@ const wizardText = {
     acceptRollback:'설정 복원 제한을 이해했으며 롤백에 동의합니다.',
     fixedModules:'복구는 설치된 구성 요소만 대상으로 합니다. 구성을 바꾸려면 재설치를 선택하세요.',
     checking:'기존 설치를 확인하고 있습니다.', fresh:'새로 설치할 폴더입니다.', detectError:'기존 설치를 확인할 수 없습니다.',
-    changeFolder:'다른 폴더 선택',
+    installedFolder:'기존 설치 폴더는 변경할 수 없습니다.',
     proceed:'계속', preview:'미리 보기입니다. 실제 설치 작업을 실행하지 않습니다.',
     ok:'확인', stop:'설치 중단', stopQuestion:'진행 중인 설치를 취소하시겠습니까?',
     error:'설치를 완료하지 못했습니다.'
@@ -134,7 +135,7 @@ const wizardText = {
     acceptRollback:'I understand this limitation and agree to roll back.',
     fixedModules:'Repair uses the installed components. Select Reinstall to change them.',
     checking:'Checking for an existing installation.', fresh:'A new installation will be created here.', detectError:'Could not check for an existing installation.',
-    changeFolder:'Choose another folder',
+    installedFolder:'The existing installation folder cannot be changed.',
     proceed:'Continue', preview:'Preview only. No changes will be made.',
     ok:'OK', stop:'Stop installation', stopQuestion:'Do you want to cancel the installation in progress?',
     error:'Could not complete the installation.'
@@ -251,11 +252,9 @@ function rollbackNotice() {
 }
 function maintenance() {
   const {choices,installed_version}=wiz.detection;
-  const canBrowse=!isMachine() && project.steps.some(s=>s.kind==='directory');
   return `<div class="detected">
     <b>${t('installed')} ${h(installed_version)}</b>${icon('arrow')}<b>${t('packageVersion')} ${h(project.app.version)}</b>
-    <span>${h(wiz.directory)}</span>
-    ${canBrowse?button('browse','open',t('changeFolder'),t('changeFolder'),'secondary'):''}
+    <span title="${t('installedFolder')}">${icon('lock',14)}${h(wiz.directory)}</span>
   </div>
   <div class="mode-options" role="radiogroup" aria-label="${t('operation')}">
     ${choices.map(mode=>`<label>
@@ -263,9 +262,10 @@ function maintenance() {
       <span><strong>${t(mode)}</strong><small>${t(mode+'Info')}</small></span>
     </label>`).join('')}
   </div>
-  ${wiz.mode==='rollback'?rollbackNotice()+check('agree-rollback',t('acceptRollback'),wiz.acceptRollback):''}
-  <div id="detection" aria-live="polite"></div>`;
+  ${wiz.mode==='rollback'?rollbackNotice()+check('agree-rollback',t('acceptRollback'),wiz.acceptRollback):''}`;
 }
+const fixedDirectory=()=>isMachine() || !!wiz.detection;
+const canEditDirectory=()=>!fixedDirectory() && !wiz.probe?.locking && wiz.steps[wiz.step]?.kind==='directory';
 function selectedIds() {
   const result = new Set(wiz.selection);
   const byId = new Map(project.modules.map(m => [m.id,m]));
@@ -361,9 +361,9 @@ function wizardContents(step) {
           ids.has(m.id),wiz.mode==='repair'||m.required||deps.has(m.id))).join('')}</div>`;
     }
     case 'directory':return `<label class="field-name" for="location">${t('folder')}</label>
-      <div class="location"><input id="location" value="${h(wiz.directory)}" spellcheck="false" ${isMachine()?'readonly aria-describedby="detection"':''}>
-      ${isMachine()?'':button('browse','open',t('browse'),t('choose'),'secondary',preview)}</div>
-      <div id="detection" aria-live="polite">${isMachine()?t('fixedFolder'):wiz.detection?h(operationLabel()):''}</div>`;
+      <div class="location"><input id="location" value="${h(wiz.directory)}" spellcheck="false" aria-describedby="detection" ${fixedDirectory()?'readonly':''}>
+      ${fixedDirectory()?'':button('browse','open',t('browse'),t('choose'),'secondary',preview)}</div>
+      <div id="detection" aria-live="polite">${fixedDirectory()?icon('lock',15)+t(isMachine()?'fixedFolder':'installedFolder'):''}</div>`;
     case 'review': return review();
     case 'install': return `<div id="progress">${renderProgress()}</div>`;
     case 'welcome':return `<div class="publisher">${appIcon(22)}
@@ -411,10 +411,9 @@ function wizard(index) {
   const step = steps[index];
   if (!step) return '<p class="empty">왼쪽에서 설치 단계를 추가하세요.</p>';
   // The stock folder prompt asks for a choice. Keep custom copy intact on fixed paths.
-  const fixedPrompt=isMachine() && step.kind==='directory' && (
-    (step.title==='설치 위치 선택' && step.body==='{name}을 설치할 폴더를 선택하세요.') ||
-    (step.title==='Choose installation folder' && step.body==='Select a destination for {name}.')
-  );
+  const fixed=fixedDirectory() && step.kind==='directory';
+  const fixedTitle=fixed && ['설치 위치 선택','Choose installation folder'].includes(step.title);
+  const fixedBody=fixed && ['{name}을 설치할 폴더를 선택하세요.','Select a destination for {name}.'].includes(step.body);
   const last = index === steps.length-1;
   const finish = step.kind==='finish' || wiz.done;
   const shortcut = finish && (host.mode==='studio' && !preview ? previewShortcut() : wiz.desktopShortcut);
@@ -456,8 +455,8 @@ function wizard(index) {
       <section${step.kind==='license'?' class="license-page"':''}>
         <div>
           ${finish?`<div class="success">${icon('finish',42)}</div>`:''}
-          <h1>${h(fixedPrompt?label:insertVariables(step.title)||label)}</h1>
-          ${!fixedPrompt&&step.kind!=='license'&&step.body?`<p>${h(insertVariables(step.body))}</p>`:''}
+          <h1>${h(fixedTitle?label:insertVariables(step.title)||label)}</h1>
+          ${!fixedBody&&step.kind!=='license'&&step.body?`<p>${h(insertVariables(step.body))}</p>`:''}
           ${wizardContents(step)}
           ${wiz.error?`<div class="wizard-error" role="alert">${h(wiz.error)}</div>`:''}
           ${shortcutFailed?button('skip-shortcut','',t('skipShortcut'),t('skipShortcut'),'secondary'):''}
@@ -525,7 +524,7 @@ function goTo(index) {
 // Probe edited destinations without replacing the focused input. The host sends
 // no request ID on errors, so only one probe can be in flight at a time.
 function probeDirectory(directory,immediate=false) {
-  if(isMachine()) return;
+  if(!canEditDirectory()) return;
   clearTimeout(wiz.timer);
   if(preview) {
     wiz.directory=directory;
@@ -539,44 +538,56 @@ function probeDirectory(directory,immediate=false) {
 }
 function requestDetection() {
   clearTimeout(wiz.timer);
-  if(wiz.checking || !wiz.probe?.directory.trim() || wiz.probe.result) return;
+  if(!canEditDirectory() || wiz.checking || !wiz.probe?.directory.trim() || wiz.probe.result) return;
   wiz.checking=wiz.probe;
   send('detect',{directory:wiz.checking.directory});
 }
 function showDetection() {
-  const {directory,result,error}=wiz.probe;
+  const {directory,result,error,locking=false}=wiz.probe;
   const status=$('#detection');
   status.innerHTML=error?`<div class="wizard-error" role="alert">${h(error)}</div>`+button('detect','refresh',t('retry'))
     : !directory.trim()?'': !result?t('checking'): result.installed_version?h(operationLabel(result,result.action)):t('fresh');
   $('[data-action=next]').disabled=!result;
+  $('#location').readOnly=locking;
+  $('[data-action=browse]').disabled=locking;
+  const previous=$('[data-action=previous]');
+  if(previous) previous.disabled=locking;
 }
 function detectionResult(data) {
   const request=wiz.checking;
   wiz.checking=null;
-  if(!request || !wiz.probe) return;
+  if(!canEditDirectory() || !request || !wiz.probe) return;
   if(request!==wiz.probe) return requestDetection();
-  const onMaintenance=wiz.steps[wiz.step].kind==='maintenance';
   if(data.ok && data.data?.directory===request.directory) {
     wiz.probe.result=data.data;
-    if(onMaintenance) return applyDirectory();
-  } else if(onMaintenance) {
-    // A failed alternate-folder check must leave the original operation usable.
-    wiz.probe=null;
-    refreshWizard();
-    return notice(data.message||t('detectError'));
   } else wiz.probe.error=data.message||t('detectError');
   showDetection();
 }
 function applyDirectory() {
   const result=wiz.probe.result;
+  // A typed path can transiently match an installation. Only confirm the
+  // destination with the host once the user advances past the folder page.
+  if(result.installed_version) {
+    wiz.probe={directory:result.directory,locking:true};
+    showDetection();
+    send('lock-directory',{directory:result.directory});
+    return true;
+  }
   wiz.probe=null;
   wiz.directory=result.directory;
   wiz.allowBuild=false;
-  if(!wiz.detection && !result.installed_version) return false;
-  // A new destination can change both the operation and the available modules.
-  setDetection(result);
+  return false;
+}
+function lockedDirectory(data) {
+  if(!wiz.probe?.locking) return;
+  if(!data.ok || !data.data?.installed_version || !data.data.directory) {
+    wiz.probe={directory:wiz.probe.directory,error:data.message||t('detectError')};
+    return showDetection();
+  }
+  wiz.probe=null;
+  wiz.directory=data.data.directory;
+  setDetection(data.data);
   goTo(0);
-  return true;
 }
 function termsChanged() {
   const index=wiz.steps.findIndex(step=>step.kind==='license');
@@ -634,12 +645,11 @@ function wizardAction(key, arg, el) {
       if(!wiz.detection?.choices.includes(el.value)) return;
       chooseMode(el.value);
       refreshWizard();
-      if(wiz.probe) showDetection();
       $('input[name=mode]:checked').focus({preventScroll:true});
       break;
     case 'agree-rollback':
       wiz.acceptRollback=el.checked;
-      $('[data-action=next]').disabled=!!wiz.probe || !wiz.acceptRollback;
+      $('[data-action=next]').disabled=!wiz.acceptRollback;
       break;
     case 'agree-build':
       if($('#prompt')) $('#prompt [value=ok]').disabled=!el.checked;
@@ -668,8 +678,8 @@ function wizardAction(key, arg, el) {
       $('.wizard section').scrollTop=scroll;
       break;
     }
-    case 'browse': if (!preview && !isMachine()) send('browse'); break;
-    case 'detect': probeDirectory(wiz.probe.directory,true); break;
+    case 'browse': if (!preview && canEditDirectory()) send('browse'); break;
+    case 'detect': if(wiz.probe) probeDirectory(wiz.probe.directory,true); break;
     case 'next': {
       if(wiz.steps[wiz.step].kind==='license' && (!wiz.licenseRead||!wiz.acceptLicense)) return;
       if(wiz.probe && (!wiz.probe.result || applyDirectory())) return;
@@ -682,6 +692,7 @@ function wizardAction(key, arg, el) {
     }
     case 'retry': startInstall(); break;
     case 'previous':
+      if(wiz.probe?.locking) return;
       clearTimeout(wiz.timer);
       wiz.probe=null;
       if(termsChanged()) return;
@@ -1650,7 +1661,8 @@ document.addEventListener('click',e=>{
 document.addEventListener('input',e=>{
   const el=e.target;
   if(el.id==='location') {
-    probeDirectory(el.value);
+    if(canEditDirectory()) probeDirectory(el.value);
+    else el.value=wiz.probe?.directory??wiz.directory;
     return;
   }
   if(el.id==='code' && tab==='script') {
@@ -1873,9 +1885,12 @@ window.receive = data => {
       $('[data-action=desktop-shortcut]').focus({preventScroll:true});
     } else if(data.action==='detect') {
       detectionResult(data);
+    } else if(data.action==='lock-directory') {
+      lockedDirectory(data);
     } else if(data.action==='browse') {
-      if(data.ok && data.data && !isMachine()) {
-        if($('#location')) $('#location').value=data.data;
+      if(preview || !canEditDirectory()) return;
+      if(data.ok && data.data) {
+        $('#location').value=data.data;
         probeDirectory(data.data,true);
       }
       else if(!data.ok && data.message) return notice(data.message);

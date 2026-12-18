@@ -122,18 +122,42 @@ pub fn select_operation(
     Ok(action)
 }
 
+/// Once a location is known, a supplied directory can only confirm it.
+/// Keep the recorded spelling for file ownership and the destination lock.
+pub(crate) fn fixed_directory(fixed: &Path, requested: Option<&Path>) -> Result<PathBuf> {
+    let fixed: PathBuf = fixed.components().collect();
+    if let Some(path) = requested {
+        let supplied: PathBuf = std::path::absolute(path)?.components().collect();
+        ensure!(
+            supplied == fixed || supplied.as_os_str().eq_ignore_ascii_case(fixed.as_os_str()),
+            "기존 설치 경로를 변경할 수 없습니다. Maintenance must use the installed directory: {}",
+            fixed.display()
+        );
+    }
+    Ok(fixed)
+}
+
 pub fn directory(p: &Project, requested: Option<&Path>) -> Result<PathBuf> {
-    let path = if let Some(dir) = requested {
-        std::path::absolute(dir)?
-    } else if p.scope == model::Scope::User
+    // Look up the app before applying --dir. Otherwise a different folder
+    // could turn maintenance into a new install, even in a read-only plan.
+    let registered = if p.scope == model::Scope::User
         && p.package_format == model::PackageFormat::Exe
         && let Some(dir) = integration::installed_location(&p.app.id)?
     {
-        dir
-    } else if cfg!(windows)
-        && let Some(dir) = crate::native_msi::installed_directory(p)?
-    {
-        dir
+        Some(dir)
+    } else if cfg!(windows) {
+        crate::native_msi::installed_directory(p)?
+    } else {
+        None
+    };
+    let path = if let Some(dir) = registered {
+        fixed_directory(&dir, requested)?
+    } else if p.scope == model::Scope::Machine {
+        let dir = p.directory()?;
+        fixed_directory(&dir, requested)
+            .context("Machine packages use a fixed installation directory")?
+    } else if let Some(dir) = requested {
+        std::path::absolute(dir)?
     } else {
         p.directory()?
     };

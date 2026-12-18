@@ -57,7 +57,9 @@ if ($LASTEXITCODE -ne 0) { throw '설치 실패' }
 & $rsi uninstall $m.output --silent --certificate-sha256 $pin
 ```
 
-- `install --modules core,guide`처럼 설치할 모듈을 명시하면 필수 모듈과 의존성을 포함합니다. 같은 버전에서 선택을 바꾸려면 `--mode reinstall`을 추가합니다. 생략하면 최초 설치 시 프로젝트 기본값을 사용하고 유지 관리 시 기존 선택을 이어받습니다. 사용자 설치 경로는 `--dir`, 마법사 언어는 `--language`를 사용합니다. 공통 엔진은 `--var`, `--cache`, `--allow-build`도 받습니다.
+- `install --modules core,guide`처럼 설치할 모듈을 명시하면 필수 모듈과 의존성을 포함합니다. 같은 버전에서 선택을 바꾸려면 `--mode reinstall`을 추가합니다. 생략하면 최초 설치 시 프로젝트 기본값을 사용하고 유지 관리 시 기존 선택을 이어받습니다.
+- 현재 사용자용 앱을 처음 설치할 때 `--dir`로 폴더를 지정할 수 있습니다. [유지 관리](maintenance.md)에서는 Windows Installer에 등록된 폴더를 그대로 사용합니다.
+- 마법사 언어는 `--language`로 지정합니다. 공통 엔진은 `--var`, `--cache`, `--allow-build`도 받습니다.
 - 버전은 `major.minor.build`이며 최대 `255.255.65535`입니다. 앱 ID와 범위로 UpgradeCode를 정하고 버전까지 포함해 ProductCode를 만듭니다. 빌드마다 PackageCode가 달라집니다. 배포 파일을 변경했다면 버전을 올리세요. [Upgrade 테이블](https://learn.microsoft.com/en-us/windows/win32/msi/upgrade-table)과 [RemoveExistingProducts](https://learn.microsoft.com/en-us/windows/win32/msi/removeexistingproducts-action)를 사용합니다. 네이티브 구성 요소에서 설정을 보호해야 할 때는 새 제품이 공유 구성 요소를 등록한 뒤 같은 트랜잭션 안에서 이전 제품을 제거합니다.
 - 마법사와 `rsi install`은 이전 제품의 캐시된 MSI와 새 MSI의 서명자를 비교합니다. [다운그레이드](maintenance.md)는 마법사 또는 `rsi install 파일.msi --silent --mode rollback --accept-rollback`으로 실행합니다. 기존 설정을 유지하며 마이그레이션 이전 값은 복원하지 않습니다.
 - [REINSTALLMODE](https://learn.microsoft.com/en-us/windows/win32/msi/reinstallmode)의 `p`로 네이티브 구성 요소의 누락된 파일을 복구하고 `a`로 프로그램 파일을 다시 설치합니다. 유지할 설정에는 [NeverOverwrite](https://learn.microsoft.com/en-us/windows/win32/msi/component-table)를 적용합니다. 설정 파일은 선택 모듈을 해제해도 유지되도록 기본 구성 요소로 설치합니다. 명시적인 `uninstall`에서는 Windows Installer가 설정을 포함해 관리 파일을 삭제할 수 있습니다. 별도 보관할 사용자 데이터는 설치 경로 밖에 두세요. 공통 엔진은 `audit`과 `prefetch`를 지원합니다.

@@ -34,7 +34,13 @@ const PRODUCT_ICON: &str = "RsiApp.ico";
 const WIZARD: &str = "Binary.RsiWizard";
 
 pub fn installed_directory(p: &Project) -> Result<Option<PathBuf>> {
-    Ok(state::lookup(p)?.and_then(|v| v.directory))
+    let Some(product) = state::lookup(p)? else {
+        return Ok(None);
+    };
+    // Packages predating ARPINSTALLLOCATION used the fixed product folder.
+    product
+        .directory
+        .map_or_else(|| p.directory().map(Some), |path| Ok(Some(path)))
 }
 
 struct Entry {

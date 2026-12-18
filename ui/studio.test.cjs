@@ -908,6 +908,30 @@ async function run(browser) {
   const newer={installed_version:'2.0.0',action:'rollback',choices:['rollback'],modules:['core','extra'],warning:'Back up first.'};
   const mode=value=>page.locator(`input[name="mode"][value="${value}"]`);
   const advance=async count=>{while(count--) await click('next')};
+  const location=page.locator('#location');
+  const initialPath='C:\\Programs\\My App';
+  const lockDirectory=(directory,detection)=>receive({type:'result',action:'lock-directory',ok:true,data:{...detection,directory}});
+  const assertLockedFolder=async (path=initialPath,en=false)=>{
+    const before=await countMessages();
+    assert.equal(await btn('browse').count(),0);
+    assert.equal(await location.isEditable(),false);
+    assert.equal(await location.inputValue(),path);
+    assert.equal(await location.getAttribute('aria-describedby'),'detection');
+    assert.equal(await page.locator('.wizard h1').textContent(),en?'Installation folder':'설치 위치');
+    assert.match(await page.locator('#detection').textContent(),en?/existing installation folder cannot be changed/:/기존 설치 폴더는 변경/);
+    assert.equal(await page.locator('.wizard section p').count(),0);
+    // Neither delayed responses nor stray input events may replace the fixed path.
+    await receive({type:'result',action:'browse',ok:true,data:'D:\\Other'});
+    await detected('D:\\Other');
+    await lockDirectory('D:\\Other',newer);
+    await location.evaluate(el=>{
+      el.value='D:\\Override';
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+    });
+    assert.equal(await location.inputValue(),path);
+    assert.equal(await countMessages(),before);
+    assert(await btn('next').isEnabled());
+  };
   // The installer uses a fixed destination in both machine-scope formats, even in maintenance.
   for(const package_format of ['exe','msi']) {
     const machine={...maintenance,package_format,scope:'machine'};
@@ -933,22 +957,35 @@ async function run(browser) {
   assert.equal(await page.locator('.wizard section p').textContent(),customFolder.steps[2].body);
   await init('wizard',{project:maintenance,detection:same,requested_modules:['core']});
   assert.equal(await mode('repair').isChecked(),true);
+  assert.equal(await btn('browse').count(),0);
   await screenshot('repair');
   await advance(2);
   assert.equal(await btn('module:1').isChecked(),true);
   assert.equal(await btn('module:1').isDisabled(),true);
-  await advance(2);
+  await click('next');
+  await assertLockedFolder();
+  await click('next');
   assert.equal(await btn('next').textContent(),'복구');
   await click('next');
   assert.equal((await last()).mode,'repair');
+  assert.equal((await last()).directory,initialPath);
   assert.deepEqual((await last()).modules,['core','extra']);
-  await init('wizard',{project:maintenance,detection:same});
+  await init('wizard',{project:{...maintenance,package_format:'msi'},detection:same});
   await mode('reinstall').check();
+  assert.equal(await btn('browse').count(),0);
   await advance(2);
   assert.equal(await btn('module:1').isChecked(),true);
   await click('module:1');
-  await advance(3);
+  await click('next');
+  await assertLockedFolder();
+  await advance(2);
   assert.deepEqual((await last()).modules,['core']);
+  assert.equal((await last()).mode,'reinstall');
+  assert.equal((await last()).directory,initialPath);
+  await receive({type:'result',action:'install',ok:false,message:'설치 실패'});
+  await receive({type:'result',action:'browse',ok:true,data:'D:\\Wrong'});
+  await click('retry');
+  assert.equal((await last()).directory,initialPath);
   assert.equal((await last()).mode,'reinstall');
   await init('wizard',{project:maintenance,detection:same,requested_mode:'reinstall',requested_modules:['core']});
   assert.equal(await mode('reinstall').isChecked(),true);
@@ -963,7 +1000,9 @@ async function run(browser) {
   assert.equal(await btn('module:1').isDisabled(),true);
   await click('previous');
   assert.equal(await page.locator('.publisher').count(),1);
-  await advance(3);
+  await advance(2);
+  await assertLockedFolder(initialPath,true);
+  await click('next');
   assert.equal(await btn('agree-build').count(),0);
   assert.equal(await btn('next').textContent(),'Repair');
   await screenshot('repair-review');
@@ -976,10 +1015,13 @@ async function run(browser) {
   assert.equal(await btn('next').textContent(),'Repair');
   for(let i=0;i<4;i++) await click('previous');
   await mode('reinstall').check();
+  assert.equal(await btn('browse').count(),0);
   await advance(2);
   assert.equal(await btn('next').isDisabled(),true);
   await click('agree-license');
-  await advance(3);
+  await advance(2);
+  await assertLockedFolder(initialPath,true);
+  await click('next');
   assert.equal(await btn('next').isDisabled(),true);
   await click('agree-build');
   await click('next');
@@ -987,13 +1029,32 @@ async function run(browser) {
   assert.equal((await last()).acceptLicense,true);
   assert.equal((await last()).allowBuild,true);
 
-  // Re-detection can change what needs restoring, or restore the full install flow.
-  await init('wizard',{project:english,detection:repairSources});
-  await advance(3);
+  // A fresh install can discover an existing app in a custom directory. Only
+  // explicitly accepting the path locks it and starts the maintenance flow.
+  await init('wizard',{project:english,detection:fresh});
+  await click('next');
+  await click('agree-license');
+  await advance(2);
   await click('browse');
   await receive({type:'result',action:'browse',ok:true,data:'D:\\Missing'});
-  await detected('D:\\Missing',{...repairSources,repair_build_required:true});
-  await advance(5);
+  await detected('D:\\Missing',repairSources);
+  assert(await location.isEditable());
+  await click('next');
+  assert.deepEqual(await last(),{action:'lock-directory',directory:'D:\\Missing'});
+  assert(await btn('next').isDisabled());
+  assert(await btn('previous').isDisabled());
+  assert(await btn('browse').isDisabled());
+  assert.equal(await location.isEditable(),false);
+  await receive({type:'result',action:'browse',ok:true,data:'D:\\Other'});
+  await detected('D:\\Other',fresh);
+  assert.equal(await location.inputValue(),'D:\\Missing');
+  await lockDirectory('D:\\Missing',{...repairSources,repair_build_required:true});
+  assert.equal(await btn('browse').count(),0);
+  assert.match(await page.locator('.detected').innerText(),/D:\\Missing/);
+  await advance(3);
+  await assertLockedFolder('D:\\Missing',true);
+  await screenshot('locked-folder-en');
+  await click('next');
   assert.equal(await btn('next').textContent(),'Repair');
   assert.equal(await btn('next').isDisabled(),true);
   await click('agree-build');
@@ -1001,13 +1062,7 @@ async function run(browser) {
   assert.equal((await last()).mode,'repair');
   assert.equal((await last()).acceptLicense,false);
   assert.equal((await last()).allowBuild,true);
-  await init('wizard',{project:english,detection:repairSources});
-  await click('browse');
-  await receive({type:'result',action:'browse',ok:true,data:'D:\\Empty'});
-  await detected('D:\\Empty');
-  await click('next');
-  assert.equal(await btn('next').isDisabled(),true);
-  assert.equal(await btn('agree-license').isChecked(),false);
+  assert.equal((await last()).directory,'D:\\Missing');
 
   // Even a license-only project must still gate any build through the dialog.
   const licenseOnly=structuredClone(english);
@@ -1030,10 +1085,25 @@ async function run(browser) {
   assert.equal((await last()).allowBuild,false);
   assert.equal((await last()).acceptLicense,false);
 
+  // A matching prefix while typing must not lock the folder before Next.
+  await init('wizard',{project:maintenance,detection:fresh});
+  await advance(2);
+  await location.fill('D:\\App');
+  await page.waitForFunction(()=>messages.at(-1).directory==='D:\\App');
+  await detected('D:\\App',same);
+  assert(await location.isEditable());
+  assert.equal((await last()).action,'detect');
+  await location.fill('D:\\App Two');
+  await page.waitForFunction(()=>messages.at(-1).directory==='D:\\App Two');
+  await detected('D:\\App Two',fresh);
+  await advance(2);
+  assert.equal((await last()).action,'install');
+  assert.equal((await last()).mode,'install');
+  assert.equal((await last()).directory,'D:\\App Two');
+
   // A typed folder must finish detection before advancing. Ignore stale responses.
   await init('wizard',{project:maintenance,detection:fresh});
   await advance(2);
-  const location=page.locator('#location');
   await location.fill('D:\\A');
   assert.equal(await btn('next').isDisabled(),true);
   await page.waitForFunction(()=>messages.at(-1).directory==='D:\\A');
@@ -1047,11 +1117,25 @@ async function run(browser) {
   await click('detect');
   await detected('D:\\B',older);
   await click('next');
+  assert.deepEqual(await last(),{action:'lock-directory',directory:'D:\\B'});
+  await receive({type:'result',action:'lock-directory',ok:false,message:'설치가 변경되었습니다.'});
+  assert.match(await page.locator('#detection').innerText(),/변경/);
+  assert(await location.isEditable());
+  assert(await btn('browse').isEnabled());
+  assert(await btn('previous').isEnabled());
+  assert(await btn('next').isDisabled());
+  await click('detect');
+  await detected('D:\\B',older);
+  await click('next');
+  await lockDirectory('D:\\B',older);
   assert.equal(await mode('update').isChecked(),true);
+  assert.equal(await btn('browse').count(),0);
   await screenshot('update');
   await advance(2);
   assert.equal(await btn('module:1').isChecked(),true);
-  await advance(2);
+  await click('next');
+  await assertLockedFolder('D:\\B');
+  await click('next');
   assert.match(await page.locator('.review').innerText(),/업데이트/);
   assert.equal(await btn('next').textContent(),'업데이트');
   await click('next');
@@ -1059,32 +1143,44 @@ async function run(browser) {
   assert.equal((await last()).mode,'update');
   assert.equal((await last()).accept_rollback,false);
 
-  // Rollback acknowledgements belong to one destination only, even without a review page.
+  // Rollback consent remains bound to the original location, even on Back and
+  // even without a review page. Late messages must not trigger a fresh install.
   const compact=structuredClone(maintenance);
   compact.steps=compact.steps.filter(s=>['directory','install','finish'].includes(s.kind));
   await init('wizard',{project:compact,detection:newer});
   await screenshot('rollback');
   assert.match(await page.locator('.rollback-warning').innerText(),/마이그레이션/);
   assert.equal(await btn('next').isDisabled(),true);
-  await click('browse');
+  assert.equal(await btn('browse').count(),0);
   await receive({type:'result',action:'browse',ok:true,data:'D:\\Other'});
   await receive({type:'result',action:'detect',ok:false,message:'기존 설치와 충돌합니다.'});
-  await accept.click();
+  assert.equal(await page.locator('#prompt').count(),0);
   assert.equal(await btn('next').isDisabled(),true);
   assert.match(await page.locator('.detected').innerText(),/C:\\Programs/);
   await click('agree-rollback');
   await click('next');
-  await click('browse');
-  await receive({type:'result',action:'browse',ok:true,data:'D:\\Newer'});
-  await detected('D:\\Newer',{...newer,installed_version:'3.0.0'});
-  await click('next');
-  assert.equal(await btn('agree-rollback').isChecked(),false);
-  assert.equal(await btn('next').isDisabled(),true);
-  await click('agree-rollback');
+  await assertLockedFolder();
+  await click('previous');
+  assert.equal(await btn('agree-rollback').isChecked(),true);
+  assert.equal(await btn('browse').count(),0);
   await advance(2);
   assert.equal((await last()).mode,'rollback');
   assert.equal((await last()).accept_rollback,true);
-  assert.equal((await last()).directory,'D:\\Newer');
+  assert.equal((await last()).directory,initialPath);
+
+  // A custom install path is visible on both pages, including narrow posters.
+  const studioDirectory='D:\\Apps\\RS Installer Studio';
+  await init('wizard',{project:studioSetup,directory:studioDirectory,
+    detection:{...older,installed_version:'0.10.0',modules:['core','guide']}});
+  await screenshot('locked-maintenance');
+  await advance(3);
+  await assertLockedFolder(studioDirectory);
+  await screenshot('locked-folder');
+  await page.setViewportSize({width:680,height:470});
+  await assertLockedFolder(studioDirectory);
+  assert.ok(await page.locator('.wizard section').evaluate(el=>el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight));
+  await screenshot('locked-folder-small');
+  await page.setViewportSize({width:820,height:540});
 
   // A rollback also needs the author's license and explicit source build consent.
   const rollback={...newer,modules:english.modules.map(m=>m.id)};

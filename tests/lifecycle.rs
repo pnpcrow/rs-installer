@@ -374,6 +374,25 @@ fn registered_custom_folder_is_discovered_and_signer_checked() -> Result<()> {
     let plan = action(&setup, "plan")?;
     assert_eq!(plan["directory"], json!(dir));
     assert_eq!(plan["action"], "repair");
+    let alias = PathBuf::from(dir.to_string_lossy().to_ascii_uppercase()).join(".");
+    let same = invoke(command(&setup, root).args(["plan", "--dir"]).arg(alias), "")?;
+    assert_eq!(same["directory"], json!(dir));
+    // A copied receipt must not allow --dir to override the registered path.
+    let alternate = root.join("other-location");
+    fs::create_dir(&alternate)?;
+    fs::copy(
+        dir.join(".rsi-receipt.json"),
+        alternate.join(".rsi-receipt.json"),
+    )?;
+    for verb in ["plan", "install", "repair"] {
+        let result = command(&setup, root)
+            .args([verb, "--silent", "--dir"])
+            .arg(&alternate)
+            .output()?;
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("installed directory"));
+    }
+    assert!(!alternate.join("README.txt").try_exists()?);
     fs::remove_file(dir.join("README.txt"))?;
     for verb in ["plan", "install"] {
         assert!(action(&foreign, verb).is_err());

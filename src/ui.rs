@@ -138,7 +138,7 @@ mod desktop {
                 .set_description(format!(
                     "{title} → {}\n{}\n\n{warning}\n\n{question}",
                     p.app.version,
-                    p.directory()?.display()
+                    engine::directory(p, opts.dir.as_deref())?.display()
                 ))
                 .set_buttons(MessageButtons::YesNoCancel)
                 .show();
@@ -157,6 +157,22 @@ mod desktop {
         bundle: Bundle,
         options: Options,
         log: Option<PathBuf>,
+        // Keep the confirmed installation independently of web view state,
+        // including for unregistered apps found by choosing a custom folder.
+        installed_dir: Option<PathBuf>,
+    }
+    impl Wizard {
+        fn project(&self) -> &model::Project {
+            self.bundle
+                .msi
+                .as_ref()
+                .filter(|db| !db.managed)
+                .map_or(&self.bundle.source.project, |db| &db.project)
+        }
+
+        fn can_browse(&self) -> bool {
+            self.installed_dir.is_none() && self.project().scope == model::Scope::User
+        }
     }
     pub fn studio(root: Option<PathBuf>) -> Result<Value> {
         // Explorer creates a dedicated console for a console-subsystem executable.
@@ -191,6 +207,7 @@ mod desktop {
                 bundle,
                 options,
                 log,
+                installed_dir: None,
             }),
         )
     }
@@ -251,12 +268,15 @@ mod desktop {
                 }
             }
             let signature = &w.bundle.signature;
-            let dir = engine::directory(&p, w.options.dir.as_deref())?;
+            let dir = engine::directory(w.project(), w.options.dir.as_deref())?;
             let detection = if let Some(db) = w.bundle.msi.as_ref().filter(|db| !db.managed) {
                 native_msi::detect(&db.project)?
             } else {
                 engine::detect_exe(&p, &dir, signature["certificate_sha256"].as_str())?
             };
+            if detection.installed_version.is_some() {
+                w.installed_dir = Some(dir.clone());
+            }
             return Ok(
                 json!({"type":"init","mode":"wizard","directory":dir,"project":p,
                 "background_preview":background,"icon_preview":icon,
@@ -391,50 +411,82 @@ mod desktop {
         }
         Ok(Value::Null)
     }
-    fn detect(w: &Wizard, msg: &Value) -> Result<Value> {
+    fn requested_directory(msg: &Value) -> Result<&Path> {
         let dir = Path::new(
             msg["directory"]
                 .as_str()
                 .context("invalid install directory")?,
         );
-        let mut detected = if let Some(db) = w.bundle.msi.as_ref().filter(|db| !db.managed) {
-            json!(native_msi::detect(&db.project)?)
+        ensure!(dir.is_absolute(), "절대 경로를 입력하세요.");
+        Ok(dir)
+    }
+
+    fn detect(w: &mut Wizard, msg: &Value, confirm: bool) -> Result<Value> {
+        ensure!(w.can_browse(), "설치 경로가 고정되어 있습니다.");
+        let requested = requested_directory(msg)?;
+        let dir = engine::directory(w.project(), Some(requested))?;
+        let found = if let Some(db) = w.bundle.msi.as_ref().filter(|db| !db.managed) {
+            native_msi::detect(&db.project)?
         } else {
-            json!(engine::detect_exe(
+            engine::detect_exe(
                 &w.bundle.source.project,
-                dir,
-                w.bundle.signature["certificate_sha256"].as_str()
-            )?)
+                &dir,
+                w.bundle.signature["certificate_sha256"].as_str(),
+            )?
         };
-        detected["directory"] = json!(dir);
+        let mut detected = json!(found);
+        if confirm {
+            // Keystrokes only probe. Recheck on Next before accepting a
+            // maintenance operation and locking the folder for this session.
+            ensure!(
+                found.installed_version.is_some(),
+                "기존 설치 상태가 변경되었습니다. Check the installation folder again."
+            );
+            detected["directory"] = json!(dir);
+            w.installed_dir = Some(dir);
+        } else {
+            detected["directory"] = json!(requested);
+        }
         Ok(detected)
     }
-    fn install(
-        exe: PathBuf,
-        msi: Option<Arc<native_msi::Verified>>,
-        mut options: Options,
-        log: Option<PathBuf>,
-        msg: Value,
-        cancel: &AtomicBool,
-        send: &EventLoopProxy<Message>,
-    ) -> Result<Value> {
-        let mut bundle = Bundle::open(&exe)?;
-        bundle.msi = msi;
-        let dir = PathBuf::from(
-            msg["directory"]
-                .as_str()
-                .context("invalid install directory")?,
-        );
-        ensure!(dir.is_absolute(), "절대 경로를 입력하세요.");
-        options.dir = Some(dir);
+
+    fn install_options(w: &Wizard, msg: &Value) -> Result<Options> {
+        let mut options = w.options.clone();
+        let dir = requested_directory(msg)?;
         let mode: Operation = serde_json::from_value(msg["mode"].clone())?;
         ensure!(mode != Operation::Uninstall, "invalid install mode");
+        options.dir = Some(match &w.installed_dir {
+            Some(fixed) => {
+                ensure!(
+                    mode != Operation::Install,
+                    "기존 설치를 유지 관리할 작업을 선택하세요."
+                );
+                engine::fixed_directory(fixed, Some(dir))?
+            }
+            None => {
+                ensure!(mode == Operation::Install, "먼저 기존 설치를 확인하세요.");
+                dir.to_owned()
+            }
+        });
         options.mode = Some(mode);
         options.accept_rollback = msg["accept_rollback"] == true;
         options.modules = Some(serde_json::from_value(msg["modules"].clone())?);
         options.allow_build = msg["allowBuild"] == true;
         options.accept_license = msg["acceptLicense"] == true;
         options.defer_desktop = true;
+        Ok(options)
+    }
+
+    fn install(
+        exe: PathBuf,
+        msi: Option<Arc<native_msi::Verified>>,
+        options: Options,
+        log: Option<PathBuf>,
+        cancel: &AtomicBool,
+        send: &EventLoopProxy<Message>,
+    ) -> Result<Value> {
+        let mut bundle = Bundle::open(&exe)?;
+        bundle.msi = msi;
         let mut file = log
             .map(|path| fs::File::options().create(true).append(true).open(path))
             .transpose()?;
@@ -664,8 +716,10 @@ mod desktop {
                             }
                         }
                         _ if busy => {}
-                        "detect" if !studio => {
-                            reply(&response(&action, detect(wizard.as_ref().unwrap(), &msg)));
+                        "detect" | "lock-directory" if !studio => {
+                            let result =
+                                detect(wizard.as_mut().unwrap(), &msg, action == "lock-directory");
+                            reply(&response(&action, result));
                         }
                         "refresh-assets" if studio => {
                             let res =
@@ -676,6 +730,7 @@ mod desktop {
                             value["revision"] = msg["revision"].clone();
                             reply(&value);
                         }
+                        "browse" if !wizard.as_ref().is_some_and(Wizard::can_browse) => {}
                         "open" | "new" | "pick" | "pick-asset" | "import-eula" | "import-tls"
                         | "browse" => match dialog(&action, &msg, &mut root, studio) {
                             Ok(data) => reply(&data),
@@ -716,16 +771,22 @@ mod desktop {
                             });
                         }
                         "install" if !studio && completed.is_none() => {
+                            let w = wizard.as_ref().unwrap();
+                            let options = match install_options(w, &msg) {
+                                Ok(options) => options,
+                                Err(e) => {
+                                    reply(&response(&action, Err(e)));
+                                    return;
+                                }
+                            };
                             busy = true;
                             cancel.store(false, Ordering::Relaxed);
                             let stop = cancel.clone();
                             let send = worker.clone();
-                            let w = wizard.as_ref().unwrap();
                             let db = w.bundle.msi.clone();
-                            let (exe, options, log) =
-                                (w.bundle.exe.clone(), w.options.clone(), w.log.clone());
+                            let (exe, log) = (w.bundle.exe.clone(), w.log.clone());
                             thread::spawn(move || {
-                                let res = install(exe, db, options, log, msg, &stop, &send);
+                                let res = install(exe, db, options, log, &stop, &send);
                                 let _ = send.send_event(Message::Response(response(&action, res)));
                             });
                         }
@@ -741,6 +802,81 @@ mod desktop {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn wizard_locks_detected_and_confirmed_installations() -> Result<()> {
+            if std::env::var_os("RSI_SIGN_THUMBPRINT").is_some()
+                || std::env::var_os("RSI_TIMESTAMP_URL").is_some()
+            {
+                return Ok(());
+            }
+            let temp = tempfile::tempdir()?;
+            let root = temp.path().join("project");
+            let id = format!("RsiDirectory{}", uuid::Uuid::new_v4().simple());
+            let mut src = project::init(&root, &id, &id, "ko")?;
+            src.project.register_uninstaller = false;
+            let pair = package::build(&root, &src, true, |_| Ok(()))?;
+            let exe = Path::new(pair["exe"]["output"].as_str().unwrap());
+            let fresh = temp.path().join("fresh");
+            let installed = temp.path().join("설치 폴더");
+            let open = |dir: &Path| -> Result<Wizard> {
+                let mut wizard = Wizard {
+                    bundle: native_msi::unwrap_exe(Bundle::open(exe)?)?,
+                    options: Options {
+                        dir: Some(dir.to_owned()),
+                        ..Options::default()
+                    },
+                    log: None,
+                    installed_dir: None,
+                };
+                init(&root, Some(&mut wizard))?;
+                Ok(wizard)
+            };
+            let mut wizard = open(&fresh)?;
+            assert!(wizard.can_browse());
+            let message =
+                |path: &Path, mode: &str| json!({"directory":path, "mode":mode,"modules":["core"]});
+            assert!(install_options(&wizard, &message(&installed, "install")).is_ok());
+            assert!(install_options(&wizard, &message(&installed, "repair")).is_err());
+
+            // Simulate an unregistered install discovered by selecting its folder.
+            fs::create_dir(&installed)?;
+            let receipt = installed.join(model::RECEIPT);
+            let certificate = wizard.bundle.signature["certificate_sha256"].clone();
+            let write = || {
+                project::save_json(
+                    &receipt,
+                    &json!({
+                        "project":src.project, "modules":["core"], "files":{},
+                        "certificate":certificate, "package":"test"
+                    }),
+                )
+            };
+            write()?;
+            let probe = json!({"directory":installed});
+            assert_eq!(detect(&mut wizard, &probe, false)?["action"], "repair");
+            assert!(wizard.can_browse());
+            fs::remove_file(&receipt)?;
+            assert!(detect(&mut wizard, &probe, true).is_err());
+            assert!(wizard.can_browse());
+            write()?;
+            assert_eq!(
+                detect(&mut wizard, &probe, true)?["directory"],
+                json!(installed)
+            );
+            for mut fixed in [wizard, open(&installed)?] {
+                assert!(!fixed.can_browse());
+                assert!(detect(&mut fixed, &json!({"directory":fresh}), false).is_err());
+                for mode in ["repair", "reinstall", "update", "rollback"] {
+                    assert!(install_options(&fixed, &message(&fresh, mode)).is_err());
+                    let options = install_options(&fixed, &message(&installed, mode))?;
+                    assert_eq!(options.dir.as_ref(), Some(&installed));
+                }
+                assert!(install_options(&fixed, &message(&installed, "install")).is_err());
+            }
+            assert!(!fresh.exists());
+            Ok(())
+        }
 
         #[test]
         fn studio_theme_is_local_validated_and_persistent() -> Result<()> {

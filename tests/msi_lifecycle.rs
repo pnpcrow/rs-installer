@@ -98,6 +98,26 @@ impl Package {
     fn plan(&self) -> Result<Value> {
         invoke(&mut rsi("plan", &self.path))
     }
+
+    fn reject_move(&self, destination: &Path, mode: &str) -> Result<()> {
+        for verb in ["plan", "install"] {
+            let mut command = self.command(verb);
+            command
+                .args(["--mode", mode, "--accept-license", "--dir"])
+                .arg(destination);
+            if mode == "rollback" {
+                command.arg("--accept-rollback");
+            }
+            let result = command.output()?;
+            assert!(!result.status.success(), "accepted a new folder for {mode}");
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("installed directory"),
+                "expected a directory rejection for {verb} {mode}"
+            );
+        }
+        assert!(!destination.try_exists()?);
+        Ok(())
+    }
 }
 
 fn msiexec() -> Command {
@@ -211,6 +231,10 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     first
         .install(&["--modules", "core"], "install")
         .context("first installation")?;
+    let alternate = root.join("other-location");
+    first.reject_move(&alternate, "repair")?;
+    first.reject_move(&alternate, "reinstall")?;
+    second.reject_move(&alternate, "update")?;
     let read = |name: &str| hkcu.open_subkey(&key)?.get_value::<String, _>(name);
     assert_eq!(read("Version")?, "1.0.0");
     assert_eq!(PathBuf::from(read("Path")?), dir);
@@ -302,6 +326,7 @@ fn signed_user_msi_lifecycle() -> Result<()> {
     assert_eq!(fs::read_to_string(&readme)?, "second release");
     assert!(!obsolete.try_exists()? && !extra.try_exists()?);
     assert_eq!(first.plan()?["action"], "rollback");
+    first.reject_move(&alternate, "rollback")?;
     assert_eq!(first.plan()?["requires_rollback_consent"], true);
     assert!(first.plan()?["detection"]["warning"].is_string());
     assert_eq!(
@@ -440,6 +465,13 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
         "install"
     );
     assert_eq!(product_state(&one.code), INSTALLSTATE_DEFAULT);
+    let alternate = root.join("other-location");
+    one.reject_move(&alternate, "repair")?;
+    one.reject_move(&alternate, "reinstall")?;
+    two.reject_move(&alternate, "update")?;
+    assert_eq!(two.plan()?["directory"], json!(directory));
+    let moved = exe(&second).arg("--dir").arg(&alternate).output()?;
+    assert!(!moved.status.success() && !alternate.try_exists()?);
     let readme = directory.join("README.txt");
     let settings = directory.join("settings.ini");
     let stamp = directory.join("stamp");
@@ -459,6 +491,7 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
     assert_eq!(fs::read_to_string(&stamp)?, "2.0.0");
     assert_eq!(run(&mut exe(&second))?["action"], "repair");
     assert_eq!(one.plan()?["action"], "rollback");
+    one.reject_move(&alternate, "rollback")?;
     assert!(!exe(&first).output()?.status.success());
     assert_eq!(
         run(exe(&first).args(["--mode", "rollback", "--accept-rollback"]))?["action"],

@@ -1389,20 +1389,23 @@ async function run(browser) {
   // host receives a boolean, never a name, a destination or an EXE path.
   const desktop=btn('desktop-shortcut');
   const restart=btn('restart-app');
+  const startup=btn('startup');
   const shortcut={name:'RS Installer Studio',path:'rsi.exe',checked:true};
   const shortcutInstaller=structuredClone(studioSetup);
   shortcutInstaller.steps=shortcutInstaller.steps.filter(s=>['welcome','install','finish'].includes(s.kind));
   const finishReply=ok=>receive({type:'result',action:'finish',ok,message:ok?'':'<unsafe> Shortcut collision.'});
   const finishCount=()=>page.evaluate(()=>messages.filter(m=>m.action==='finish').length);
-  const completed=async (offer,project=shortcutInstaller)=>{
+  const completed=async (offer,project=shortcutInstaller,startupOffer)=>{
     await init('wizard',{project,detection:fresh,directory:'C:\\Programs\\'+project.app.install_dir});
     assert.equal(await desktop.count(),0);
     await advance(project.steps.findIndex(s=>s.kind==='install'));
     assert.equal((await last()).action,'install');
     assert.equal(await desktop.count(),0);
-    await receive({type:'result',action:'install',ok:true,data:{desktop_shortcut:offer}});
+    assert.equal(await startup.count(),0);
+    await receive({type:'result',action:'install',ok:true,data:{desktop_shortcut:offer,startup:startupOffer}});
     await assertProgress(project.steps.length,project.steps.length,100);
     assert.equal(await restart.count(),0);
+    assert.equal(await startup.count(),Number(!!startupOffer));
   };
   await page.setViewportSize({width:820,height:540});
   await completed(shortcut,studioSetup);
@@ -1486,14 +1489,14 @@ async function run(browser) {
 
   // Only a successful maintenance operation that actually closed the app
   // offers restart. Neither the app path nor launch arguments come from JS.
-  const maintained=async (project,detection,offer,restart_app,requested_mode=detection.action)=>{
+  const maintained=async (project,detection,offer,restart_app,requested_mode=detection.action,startupOffer)=>{
     await init('wizard',{project,detection,requested_mode});
     if(requested_mode==='rollback') await click('agree-rollback');
     await advance(1+project.steps.findIndex(s=>s.kind==='install'));
     assert.equal((await last()).action,'install');
     assert.equal((await last()).mode,requested_mode);
     assert.equal(await restart.count(),0);
-    await receive({type:'result',action:'install',ok:true,data:{desktop_shortcut:offer,restart_app}});
+    await receive({type:'result',action:'install',ok:true,data:{desktop_shortcut:offer,restart_app,startup:startupOffer}});
     await assertProgress(project.steps.length+1,project.steps.length+1,100);
   };
   await maintained(shortcutInstaller,same,null,false);
@@ -1555,6 +1558,47 @@ async function run(browser) {
     assert.equal(await finishCount(),before);
   }
 
+  // Login startup is opt-in and independent of restarting once at Finish.
+  const login={executable:'bin/My App.exe',args:['--background','My Folder']};
+  await completed(null,shortcutInstaller,login);
+  assert(!await page.getByRole('checkbox',{name:'시스템 실행시 자동으로 실행'}).isChecked());
+  assert.equal(await startup.getAttribute('aria-description'),'bin/My App.exe "--background" "My Folder"');
+  await click('next');
+  assert.deepEqual(await last(),{action:'finish',startup:false});
+  await finishReply(true);
+  await completed(shortcut,shortcutInstaller,login);
+  await screenshot('startup-fresh');
+  await startup.check();
+  await desktop.uncheck();
+  await click('next');
+  assert.deepEqual(await last(),{action:'finish',desktopShortcut:false,startup:true});
+  assert(await startup.isDisabled());
+  await finishReply(false);
+  assert(await startup.isChecked() && await startup.isEnabled());
+  assert(!await desktop.isChecked());
+  assert.equal(await btn('skip-finish').textContent(),'그대로 닫기');
+  await startup.uncheck();
+  await click('next');
+  assert.deepEqual(await last(),{action:'finish',desktopShortcut:false,startup:false});
+  await finishReply(true);
+  for(const [installer,shot] of [[shortcutInstaller,'startup-finish'],[finishEn,'startup-english']]) {
+    await maintained(installer,same,shortcut,true,'reinstall',{...login,checked:true});
+    assert(await startup.isChecked() && await restart.isChecked() && await desktop.isChecked());
+    if(installer===finishEn) assert(await page.getByRole('checkbox',{name:'Start at sign-in'}).isVisible());
+    assert(await page.locator('.finish-options').evaluate(options=>{
+      const next=document.querySelector('[data-action=next]').getBoundingClientRect();
+      const labels=[...options.children].map(label=>label.getBoundingClientRect());
+      return labels.length===3 && labels.every((rect,i)=>
+        (!i || labels[i-1].bottom<=rect.top) && rect.bottom<=innerHeight && rect.right<=next.left)
+        && options.scrollWidth<=options.clientWidth && options.scrollHeight<=options.clientHeight;
+    }));
+    await restart.uncheck();
+    await screenshot(shot);
+    await receive({type:'close'});
+    assert.deepEqual(await last(),{action:'finish',desktopShortcut:true,startup:true,restartApp:false});
+    await finishReply(true);
+  }
+
   // A design canvas and a simulation can preview the choice without
   // changing the project or touching the desktop.
   await page.setViewportSize({width:1376,height:860});
@@ -1586,6 +1630,44 @@ async function run(browser) {
   await click('choose:2');
   assert(await desktop.isChecked());
   assert.equal(await restart.count(),0);
+  assert.equal(await startup.count(),0);
+
+  // Templates edit JS text only. Never run authored code in a preview.
+  await click('tab:script');
+  await click('hook:startup');
+  assert.match(await code.inputValue(),/function startup\(ctx\)[\s\S]+ctx\.executable[\s\S]+args: \[\]/);
+  await click('undo');
+  await page.locator('#startup-example').selectOption('background');
+  await click('hook:startup');
+  const background=await code.inputValue();
+  assert.match(background,/args: \["--background"\]/);
+  await screenshot('startup-script');
+  await click('hook:startup');
+  assert.equal(await code.inputValue(),background);
+  await click('validate');
+  assert.equal((await last()).script,background);
+  await receive({type:'result',action:'validate',ok:true});
+  await init('studio',{project:shortcutInstaller,script:'function startup (ctx) { throw new Error("do not run"); }'});
+  await click('choose:2');
+  assert(!await startup.isChecked());
+  const beforeStartupPreview=await countMessages();
+  await click('preview');
+  await click('next');
+  await startup.waitFor();
+  assert.match(await startup.getAttribute('aria-description'),/미리 보기|Preview only/);
+  await startup.check();
+  await click('next');
+  assert.equal(await countMessages(),beforeStartupPreview);
+  assert(!await startup.isChecked());
+  for(const flags of [{scope:'machine'},{package_format:'msi',msi_ignore_script:true}]) {
+    await init('studio',{project:{...shortcutInstaller,...flags},script:background});
+    await click('choose:2');
+    assert.equal(await startup.count(),0);
+    await click('tab:script');
+    assert.equal(await btn('hook:startup').count(),0);
+    assert.match(await page.locator('.startup-guide').textContent(),/현재 사용자|JavaScript 훅 제외/);
+  }
+  await init('studio',{project:shortcutInstaller});
 
   // An external WM_CLOSE (including an updater's shutdown request) closes
   // Studio during preview. Esc still goes back to the editor without quitting.

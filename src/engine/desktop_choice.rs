@@ -1,4 +1,4 @@
-//! Bind the wizard's optional shortcut and restart to this exact installation.
+//! Bind the wizard's optional shortcuts and restart to this exact installation.
 //! Only booleans come back from the web view, never launch targets or arguments.
 use super::*;
 use crate::{desktop::is_launcher, model::Shortcut};
@@ -36,17 +36,27 @@ pub(super) fn offer(dir: &Path, launchers: &[Shortcut], preference: Option<bool>
 pub fn finish_wizard(
     result: &Value,
     desktop: Option<bool>,
+    startup: Option<bool>,
     restart_args: Option<&[String]>,
 ) -> Result<()> {
-    finish(result, desktop, restart_args, integration::desktop)
+    finish(
+        result,
+        desktop,
+        startup,
+        restart_args,
+        integration::desktop,
+        &integration::startup,
+    )
 }
 
 #[cfg(windows)]
-fn finish(
+pub(super) fn finish(
     result: &Value,
     desktop: Option<bool>,
+    startup: Option<bool>,
     restart_args: Option<&[String]>,
     apply: impl FnOnce(&Path, &Project, &[Shortcut]) -> Result<integration::Undo>,
+    sign_in: &startup::Apply,
 ) -> Result<()> {
     let dir = Path::new(
         result["directory"]
@@ -54,6 +64,11 @@ fn finish(
             .context("missing installation folder")?,
     );
     let offer = &result["desktop_shortcut"];
+    let proposal = &result["startup"];
+    ensure!(
+        startup.is_some() == proposal.is_object(),
+        "invalid startup choice"
+    );
     ensure!(
         desktop.is_some() == offer.is_object(),
         "invalid desktop choice"
@@ -62,7 +77,7 @@ fn finish(
         restart_args.is_none() || result["restart_app"] == true,
         "no pending restart"
     );
-    if desktop.is_none() && restart_args.is_none() {
+    if desktop.is_none() && startup.is_none() && restart_args.is_none() {
         return Ok(());
     }
     let _lock = lock_destination(dir, "다른 설치 작업이 진행 중입니다.")?;
@@ -74,6 +89,7 @@ fn finish(
     let target = &result["restart_target"];
     ensure!(
         (desktop.is_none() || offer["receipt_sha256"] == hash)
+            && (startup.is_none() || proposal["receipt_sha256"] == hash)
             && (restart_args.is_none() || target["receipt_sha256"] == hash),
         "설치 이후 앱 상태가 변경되었습니다. The installation has changed."
     );
@@ -88,13 +104,67 @@ fn finish(
         }
         Ok(())
     };
-    let Some(checked) = desktop else {
+    if desktop.is_none() && startup.is_none() {
         return launch();
-    };
+    }
     // Patch only the shortcut fields. Older receipts may contain additional
     // protection for settings that their original uninstaller still needs.
     let mut raw: Value = serde_json::from_slice(&bytes)?;
     let receipt: Receipt = serde_json::from_value(raw.clone())?;
+    let mut changes = Vec::new();
+    if let Some(checked) = desktop {
+        changes.push(update_desktop(
+            dir, &receipt, offer, checked, &mut raw, apply,
+        )?);
+    }
+    if let Some(checked) = startup {
+        let choice = receipt.startup.as_ref().context("missing startup choice")?;
+        choice.validate_receipt(&receipt)?;
+        ensure!(
+            proposal["executable"] == choice.launch.executable
+                && proposal["args"] == json!(choice.launch.args)
+                && proposal["checked"] == choice.enabled,
+            "startup choice changed"
+        );
+        if checked {
+            choice.verify(dir, &receipt.files)?;
+        }
+        if checked != choice.enabled {
+            changes.push(sign_in(
+                dir,
+                &receipt.project.app.id,
+                choice.active(),
+                checked.then_some(&choice.launch),
+                Operation::Install,
+            )?);
+            raw["startup"]["enabled"] = json!(checked);
+        }
+    }
+    if changes.is_empty() {
+        return launch();
+    }
+    save_json(&path, &raw)?;
+    if let Err(err) = launch() {
+        // Roll back both link choices and the receipt together on failure
+        // so Retry can use the original offer without reinstalling.
+        crate::project::atomic(&path, &bytes)?;
+        return Err(err);
+    }
+    for change in changes {
+        change.commit();
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn update_desktop(
+    dir: &Path,
+    receipt: &Receipt,
+    offer: &Value,
+    checked: bool,
+    raw: &mut Value,
+    apply: impl FnOnce(&Path, &Project, &[Shortcut]) -> Result<integration::Undo>,
+) -> Result<integration::Undo> {
     let links: Vec<Shortcut> = if checked {
         serde_json::from_value(offer["links"].clone())?
     } else {
@@ -113,20 +183,12 @@ fn finish(
         );
     }
     let changes = apply(dir, &receipt.project, &links)?;
-    let mut effective = receipt.project.shortcuts;
+    let mut effective = receipt.project.shortcuts.clone();
     effective.retain(|link| !is_launcher(link));
     effective.extend(links);
     raw["project"]["shortcuts"] = json!(effective);
     raw["desktop_shortcut"] = json!(checked);
-    save_json(&path, &raw)?;
-    if let Err(err) = launch() {
-        // Undo the link and its preference together so retrying Finish (or
-        // clearing Restart) works without repeating the installation.
-        crate::project::atomic(&path, &bytes)?;
-        return Err(err);
-    }
-    changes.commit();
-    Ok(())
+    Ok(changes)
 }
 
 #[cfg(all(test, windows))]
@@ -221,14 +283,14 @@ mod tests {
         };
         let fresh = install("exe", Operation::Install)?;
         assert!(fresh["restart_app"].is_null());
-        assert!(finish_wizard(&fresh, Some(false), Some(args)).is_err());
+        assert!(finish_wizard(&fresh, Some(false), None, Some(args)).is_err());
         let idle = install("msi", Operation::Repair)?;
         assert!(idle["restart_app"].is_null());
         let mut child = open()?;
         let reinstall = install("exe", Operation::Reinstall)?;
         assert!(child.wait()?.success());
         assert_eq!(reinstall["restart_app"], true);
-        finish_wizard(&reinstall, Some(false), None)?;
+        finish_wizard(&reinstall, Some(false), None, None)?;
         let mut child = open()?;
         let repair = install("msi", Operation::Repair)?;
         assert!(child.wait()?.success());
@@ -244,7 +306,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("desktop_shortcut");
-        finish_wizard(&restart_only, None, Some(args))?;
+        finish_wizard(&restart_only, None, None, Some(args))?;
         crate::app_process::shutdown(std::slice::from_ref(&app), 5, false)?;
         assert!(reopened.wait()?.success());
         assert!(!marker.exists());
@@ -252,14 +314,14 @@ mod tests {
         let receipt = dir.join(RECEIPT);
         let before = fs::read(&receipt)?;
         fs::write(&receipt, b"changed")?;
-        assert!(finish_wizard(&repair, Some(false), Some(args)).is_err());
+        assert!(finish_wizard(&repair, Some(false), None, Some(args)).is_err());
         fs::write(&receipt, &before)?;
         fs::write(&app, b"changed")?;
-        assert!(finish_wizard(&repair, Some(false), Some(args)).is_err());
+        assert!(finish_wizard(&repair, Some(false), None, Some(args)).is_err());
         assert_eq!(fs::read(&receipt)?, before);
         assert!(!marker.exists());
         fs::copy(env::current_exe()?, &app)?;
-        finish_wizard(&repair, Some(false), Some(args))?;
+        finish_wizard(&repair, Some(false), None, Some(args))?;
         wait(&marker)?;
         Ok(())
     }
@@ -305,9 +367,14 @@ mod tests {
         };
         let hashes = format!(r"Software\{id}");
         let choose = |state: &Value, checked| {
-            finish(state, Some(checked), None, |dir, old, desired| {
-                integration::test_desktop(dir, old, desired, &folder, &hashes)
-            })
+            finish(
+                state,
+                Some(checked),
+                None,
+                None,
+                |dir, old, desired| integration::test_desktop(dir, old, desired, &folder, &hashes),
+                &integration::startup,
+            )
         };
         let link = folder.join(format!("{id}.lnk"));
         let result = install("exe")?;

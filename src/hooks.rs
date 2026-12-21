@@ -1,3 +1,4 @@
+use crate::model::Startup;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use boa_engine::{Context, Script, Source};
 use serde::Deserialize;
@@ -64,6 +65,51 @@ impl Hooks {
             .map_err(|e| anyhow!("JavaScript: {e}"))?;
         Ok(Self(ctx))
     }
+    fn evaluate_json(&mut self, name: &str, script: &str) -> Result<String> {
+        let output = self
+            .0
+            .eval(Source::from_bytes(script))
+            .map_err(|e| anyhow!("{name}: {e}"))?
+            .as_string()
+            .with_context(|| format!("expected JSON from {name}"))?
+            .to_std_string_escaped();
+        ensure!(output.len() <= 8 * 1024 * 1024, "hook output too large");
+        Ok(output)
+    }
+
+    /// Evaluate a proposed sign-in action at install time. It cannot emit file
+    /// requests or leave events for a later hook (including on error).
+    pub fn startup(&mut self, ctx: &Value) -> Result<Option<Startup>> {
+        let arg = serde_json::to_string(&ctx.to_string())?;
+        let script = format!(
+            r#"(() => {{
+                if (typeof startup !== "function") return "null";
+                const previous = __events;
+                __events = [];
+                try {{
+                    const result = startup(JSON.parse({arg}));
+                    if (result && typeof result.then === "function")
+                        throw new Error("use synchronous hooks");
+                    const output = JSON.stringify(result ?? null);
+                    // Check the serialized shape too, since objects can define toJSON.
+                    if (result != null && output?.[0] !== "{{")
+                        throw new Error("expected a startup object or null");
+                    if (__events.length) throw new Error("startup cannot emit events");
+                    return output;
+                }} finally {{
+                    __events = previous;
+                }}
+            }})()"#
+        );
+        let output = self.evaluate_json("startup", &script)?;
+        let proposal: Option<Startup> =
+            serde_json::from_str(&output).context("invalid startup result")?;
+        if let Some(startup) = &proposal {
+            startup.validate().context("invalid startup result")?;
+        }
+        Ok(proposal)
+    }
+
     pub fn call(&mut self, hook: Hook, ctx: &Value) -> Result<Vec<Event>> {
         let name = match hook {
             Hook::BeforeInstall => "beforeInstall",
@@ -85,14 +131,7 @@ impl Hooks {
             return events;
         }})()"#
         );
-        let events = self
-            .0
-            .eval(Source::from_bytes(&script))
-            .map_err(|e| anyhow!("{name}: {e}"))?
-            .as_string()
-            .context("expected JS events")?
-            .to_std_string_escaped();
-        ensure!(events.len() <= 8 * 1024 * 1024, "hook output too large");
+        let events = self.evaluate_json(name, &script)?;
         Ok(serde_json::from_str(&events)?)
     }
 }
@@ -100,6 +139,62 @@ impl Hooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn startup_is_optional_and_keeps_literal_arguments() -> Result<()> {
+        for script in [
+            "",
+            "function startup() {}",
+            "function startup() { return null; }",
+        ] {
+            assert!(Hooks::new(script)?.startup(&Value::Null)?.is_none());
+        }
+        let mut hooks = Hooks::new(
+            r#"function startup(ctx) {
+                if (!ctx.executable) return null;
+                const launch = {executable:ctx.executable};
+                if (ctx.background) launch.args = ["--background", ctx.profile];
+                return launch;
+            }"#,
+        )?;
+        assert!(hooks.startup(&json!({}))?.is_none());
+        let mut ctx = json!({"executable":"bin/앱.exe","profile":"한글 🚀 \"작업 폴더\""});
+        let plain = hooks.startup(&ctx)?.unwrap();
+        assert_eq!(plain.executable, "bin/앱.exe");
+        assert!(plain.args.is_empty());
+        ctx["background"] = json!(true);
+        let background = hooks.startup(&ctx)?.unwrap();
+        assert_eq!(background.args, ["--background", "한글 🚀 \"작업 폴더\""]);
+        Ok(())
+    }
+
+    #[test]
+    fn startup_rejects_invalid_results_and_never_forwards_events() -> Result<()> {
+        for body in [
+            "return false",
+            "return 'app.exe'",
+            "return ['app.exe', []]",
+            "return { toJSON() { return ['app.exe', []]; } }",
+            "return {}",
+            "return {executable:'../app.exe'}",
+            "return {executable:'app.cmd'}",
+            "return {executable:'app.exe', args:'--background'}",
+            "return {executable:'app.exe', args:['bad\\0arg']}",
+            "return {executable:'app.exe', checked:true}",
+            "return {executable:'app.exe', command:'extra'}",
+            "return Promise.resolve(null)",
+            "writeFile('ignored', 'text'); return null",
+            "return { get executable() { log('ignored'); return 'app.exe'; } }",
+            "writeFile('ignored', 'text'); fail('stop')",
+        ] {
+            let mut hooks = Hooks::new(&format!("function startup() {{ {body} }}"))?;
+            assert!(hooks.startup(&Value::Null).is_err(), "{body}");
+            assert!(hooks.call(Hook::AfterInstall, &Value::Null)?.is_empty());
+        }
+        Ok(())
+    }
+
     #[test]
     fn state_and_error() {
         let mut h=Hooks::new("let n=0; function afterModule(ctx){writeFile('ok',ctx.x + (++n))} function afterInstall(){fail('stop')}").unwrap();

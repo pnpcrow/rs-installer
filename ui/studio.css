@@ -321,6 +321,9 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .hook {justify-content:start;font-family:var(--mono);background:var(--control)}
 .help {padding-top:20px;gap:9px}
 .help span {color:var(--label);font-size:12px}
+.startup-guide {line-height:1.65}
+.startup-guide .hook {color:var(--studio-highlight);background:var(--active);border-color:var(--active-border)}
+.startup-guide select {font-size:12px}
 
 @media(max-width:1130px) {
   .rail {width:60px}
@@ -441,7 +444,7 @@ input[type=color]::-webkit-color-swatch {border:1px solid #ffffff27;border-radiu
 .wizard .checkbox {gap:11px;align-items:start;cursor:pointer}
 .wizard .checkbox input {margin-top:3px}
 .wizard .finish-options {
-  display:grid;min-width:0;gap:4px;max-height:30vh;overflow:auto;
+  display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:4px;max-height:30vh;overflow:auto;
   padding:4px;margin:-4px 0 -4px -4px
 }
 .wizard footer .checkbox {min-height:40px;align-items:center;gap:9px;font-size:13px;font-weight:600}

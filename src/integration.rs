@@ -1,10 +1,10 @@
 //! Per-user Windows integration. Keep changes reversible until the rest of the
 //! installation (including the receipt) has succeeded.
 
-#[cfg(all(windows, test))]
-pub use platform::desktop_at as test_desktop;
 #[cfg(windows)]
-pub use platform::{Undo, apply, installed_location, known_folder};
+pub use platform::{Undo, apply, installed_location, known_folder, startup};
+#[cfg(all(windows, test))]
+pub use platform::{desktop_at as test_desktop, startup_at as test_startup};
 
 /// Apply the finish-page choice without rewriting Start menu shortcuts,
 /// registry settings or the uninstall entry. Commit after saving the choice.
@@ -40,6 +40,21 @@ impl Undo {
 }
 
 #[cfg(not(windows))]
+pub fn startup(
+    _: &std::path::Path,
+    _: &str,
+    before: Option<&crate::model::Startup>,
+    after: Option<&crate::model::Startup>,
+    _: crate::engine::Operation,
+) -> anyhow::Result<Undo> {
+    anyhow::ensure!(
+        before.is_none() && after.is_none(),
+        "Startup shortcuts require Windows"
+    );
+    Ok(Undo)
+}
+
+#[cfg(not(windows))]
 pub fn apply(
     _: &std::path::Path,
     old: Option<&crate::model::Project>,
@@ -60,7 +75,7 @@ pub fn apply(
 mod platform {
     use crate::{
         engine::Operation,
-        model::{Project, Shortcut, id_ok, reject_link, relative, under},
+        model::{Project, Shortcut, Startup, id_ok, reject_link, relative, under},
         transaction::Changes,
     };
     use anyhow::{Context, Result, bail, ensure};
@@ -77,8 +92,9 @@ mod platform {
                 CoTaskMemFree, CoUninitialize, IPersistFile,
             },
             UI::Shell::{
-                FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT,
-                SHGetKnownFolderPath, ShellLink,
+                FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_Startup, IShellLinkW, KF_FLAG_CREATE,
+                KF_FLAG_DEFAULT, KF_FLAG_DONT_VERIFY, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath,
+                ShellLink,
             },
         },
         core::{HSTRING, Interface},
@@ -90,9 +106,13 @@ mod platform {
     };
 
     pub fn known_folder(id: windows::core::GUID) -> Result<PathBuf> {
+        folder_with_flags(id, KF_FLAG_DEFAULT)
+    }
+
+    fn folder_with_flags(id: windows::core::GUID, flags: KNOWN_FOLDER_FLAG) -> Result<PathBuf> {
         // SAFETY: copy the NUL-terminated path before freeing its COM allocation.
         unsafe {
-            let raw = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None)?;
+            let raw = SHGetKnownFolderPath(&id, flags, None)?;
             let path = raw.to_string();
             CoTaskMemFree(Some(raw.0.cast()));
             Ok(PathBuf::from(path?))
@@ -381,7 +401,7 @@ mod platform {
             known_folder(id)
         }
 
-        fn create(&self, target: &Path, path: &Path) -> Result<()> {
+        fn create(&self, target: &Path, arguments: &str, path: &Path) -> Result<()> {
             let parent = target.parent().context("No shortcut target directory")?;
             // SAFETY: the COM apartment outlives both interfaces, and all
             // HSTRING arguments are live throughout each call.
@@ -389,6 +409,9 @@ mod platform {
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
                 link.SetPath(&HSTRING::from(target))?;
                 link.SetWorkingDirectory(&HSTRING::from(parent))?;
+                if !arguments.is_empty() {
+                    link.SetArguments(&HSTRING::from(arguments))?;
+                }
                 let persist: IPersistFile = link.cast()?;
                 persist.Save(&HSTRING::from(path), true)?;
             }
@@ -401,7 +424,14 @@ mod platform {
         }
     }
 
-    type Links = BTreeMap<String, (PathBuf, PathBuf)>;
+    #[derive(PartialEq, Eq)]
+    struct Link {
+        dest: PathBuf,
+        target: PathBuf,
+        arguments: String,
+    }
+
+    type Links = BTreeMap<String, Link>;
 
     fn links<'a>(
         shortcuts: impl IntoIterator<Item = &'a Shortcut>,
@@ -424,7 +454,15 @@ mod platform {
             }
             let id = dest.to_string_lossy().to_lowercase();
             ensure!(
-                map.insert(id, (dest, target)).is_none(),
+                map.insert(
+                    id,
+                    Link {
+                        dest,
+                        target,
+                        arguments: String::new()
+                    }
+                )
+                .is_none(),
                 "Duplicate shortcut: {}",
                 link.name
             );
@@ -440,6 +478,125 @@ mod platform {
 
     fn link_owner(app: &str, directory: &Path) -> String {
         format!("{app}\0{}", directory.to_string_lossy().to_lowercase())
+    }
+
+    // IShellLink stores one argument string. Encode each value separately for
+    // the Windows argv parser, without invoking a command interpreter.
+    fn startup_arguments(args: &[String]) -> String {
+        let mut line = String::new();
+        for arg in args {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+                line.push_str(arg);
+                continue;
+            }
+            line.push('"');
+            let mut slashes = 0;
+            for c in arg.chars() {
+                if c == '\\' {
+                    slashes += 1;
+                    continue;
+                }
+                // Escape an embedded quote, and double every backslash
+                // immediately before an embedded or closing quote.
+                if c == '"' {
+                    slashes = slashes * 2 + 1;
+                }
+                line.extend(std::iter::repeat_n('\\', slashes));
+                slashes = 0;
+                line.push(c);
+            }
+            line.extend(std::iter::repeat_n('\\', slashes * 2));
+            line.push('"');
+        }
+        line
+    }
+
+    /// The caller passes only entries explicitly enabled by the user. A
+    /// disabled app must not cause a Startup folder to be created or accessed.
+    pub fn startup(
+        directory: &Path,
+        app_id: &str,
+        before: Option<&Startup>,
+        after: Option<&Startup>,
+        op: Operation,
+    ) -> Result<Undo> {
+        if before.is_none() && after.is_none() {
+            return Ok(Undo::default());
+        }
+        let flags = if after.is_some() {
+            KF_FLAG_CREATE
+        } else {
+            KF_FLAG_DONT_VERIFY
+        };
+        let folder = folder_with_flags(FOLDERID_Startup, flags)?;
+        startup_at(directory, app_id, before, after, op, &folder, HASHES)
+    }
+
+    pub fn startup_at(
+        directory: &Path,
+        app_id: &str,
+        before: Option<&Startup>,
+        after: Option<&Startup>,
+        op: Operation,
+        folder: &Path,
+        hashes: &str,
+    ) -> Result<Undo> {
+        use std::os::windows::ffi::OsStrExt;
+        ensure!(
+            id_ok(app_id) && directory.is_absolute(),
+            "Invalid startup owner"
+        );
+        if folder.try_exists()? {
+            reject_link(folder)?;
+        }
+        // The validated, stable app ID is independent of the selected locale
+        // and version. Old targets may have been removed by this transaction.
+        let dest = folder.join(relative(&format!("{app_id}.lnk"), false)?);
+        let launcher = |choice: Option<&Startup>, installing: bool| -> Result<Links> {
+            let Some(choice) = choice else {
+                return Ok(Links::new());
+            };
+            choice.validate()?;
+            let target = if installing {
+                let file = under(directory, &choice.executable)?;
+                ensure!(file.is_file(), "Missing startup target: {}", file.display());
+                file
+            } else {
+                directory.join(relative(&choice.executable, false)?)
+            };
+            let arguments = startup_arguments(&choice.args);
+            ensure!(
+                target.as_os_str().encode_wide().count() + arguments.encode_utf16().count() + 4
+                    <= 32767,
+                "Startup command line too long"
+            );
+            Ok(Links::from([(
+                dest.to_string_lossy().to_lowercase(),
+                Link {
+                    dest: dest.clone(),
+                    target,
+                    arguments,
+                },
+            )]))
+        };
+        let mut undo = Undo::default();
+        update_links(
+            &mut undo,
+            &Apartment::open()?,
+            hashes,
+            &link_owner(app_id, directory),
+            &launcher(before, false)?,
+            &launcher(after, true)?,
+            if op == Operation::Repair {
+                LinkMode::Repair
+            } else {
+                LinkMode::Finish
+            },
+        )?;
+        Ok(undo)
     }
 
     pub fn desktop_at(
@@ -536,7 +693,11 @@ mod platform {
         for id in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             let previous = before.get(id);
             let next = after.get(id);
-            let (dest, target) = next.or(previous).unwrap();
+            let Link {
+                dest,
+                target,
+                arguments,
+            } = next.or(previous).unwrap();
             let exists = optional(dest.symlink_metadata())?.is_some();
             if exists {
                 reject_link(dest)?;
@@ -570,6 +731,11 @@ mod platform {
                     continue;
                 }
             }
+            if !exists && next.is_none() {
+                // The user may have removed the entire shortcut folder.
+                undo.write(hashes, &key, saved.as_ref(), None, WriteMode::ManageOwned)?;
+                continue;
+            }
             let mut changes = Changes::new(folder)?;
             if exists {
                 changes.remove(dest)?;
@@ -579,7 +745,7 @@ mod platform {
                     .suffix(".lnk")
                     .tempfile_in(folder)?
                     .into_temp_path();
-                com.create(target, &temp)?;
+                com.create(target, arguments, &temp)?;
                 let hash = digest(&temp)?;
                 changes.add(&temp, dest)?;
                 undo.scratch.push(temp);
@@ -928,6 +1094,138 @@ mod platform {
         }
 
         #[test]
+        fn startup_link_is_opt_in_and_preserves_literal_arguments_and_user_edits() -> Result<()> {
+            use Operation::*;
+            use windows::Win32::{
+                Foundation::{HLOCAL, LocalFree},
+                System::Com::STGM_READ,
+                UI::Shell::CommandLineToArgvW,
+            };
+            let root = tempfile::tempdir()?;
+            let key = TestKey::create(root.path())?;
+            let startup = root.path().join("mock startup");
+            let app = root.path().join("설치 폴더");
+            let target = app.join("bin/sample.exe");
+            let dest = startup.join("com.example.notes.lnk");
+            fs::create_dir(&startup)?;
+            fs::create_dir_all(target.parent().unwrap())?;
+            fs::write(&target, b"not an executable")?;
+            let plain = Startup {
+                executable: "bin/sample.exe".into(),
+                args: vec![],
+            };
+            let background = Startup {
+                args: [
+                    "--background",
+                    "한 글",
+                    "",
+                    "quoted \"text\"",
+                    "a\tb",
+                    r#"a\"b"#,
+                    r"C:\My Files\",
+                    "a&b",
+                ]
+                .map(str::to_owned)
+                .into(),
+                ..plain.clone()
+            };
+            let change = |before: Option<&Startup>, after: Option<&Startup>, op| {
+                crate::integration::test_startup(
+                    &app,
+                    "com.example.notes",
+                    before,
+                    after,
+                    op,
+                    &startup,
+                    &key.0,
+                )
+            };
+            let hash_count =
+                || -> Result<u32> { Ok(hkcu().open_subkey(&key.0)?.query_info()?.values) };
+            change(None, None, Install)?.commit();
+            for invalid in [
+                "../sample.exe",
+                "bin/file.txt",
+                "unknown.exe",
+                r"C:\Windows\app.exe",
+            ] {
+                let choice = Startup {
+                    executable: invalid.into(),
+                    args: vec![],
+                };
+                assert!(change(None, Some(&choice), Install).is_err());
+            }
+            drop(change(None, Some(&plain), Install)?);
+            assert!(!dest.exists());
+            assert_eq!(hash_count()?, 0);
+            change(None, Some(&plain), Install)?.commit();
+            let original = fs::read(&dest)?;
+            drop(change(Some(&plain), Some(&background), Update)?);
+            assert_eq!(fs::read(&dest)?, original);
+            change(Some(&plain), Some(&background), Update)?.commit();
+            assert_eq!(hash_count()?, 1);
+            assert_eq!(fs::read_dir(&startup)?.count(), 1);
+            {
+                let _apartment = Apartment::open()?;
+                let mut path = [0u16; 1024];
+                let mut cwd = [0u16; 1024];
+                let mut args = [0u16; 1024];
+                // SAFETY: read only this temporary link in the current apartment.
+                // No shell execution or resolution of the target is involved.
+                unsafe {
+                    let link: IShellLinkW =
+                        CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                    let persist: IPersistFile = link.cast()?;
+                    persist.Load(&HSTRING::from(dest.as_path()), STGM_READ)?;
+                    link.GetPath(&mut path, std::ptr::null_mut(), 0)?;
+                    link.GetWorkingDirectory(&mut cwd)?;
+                    link.GetArguments(&mut args)?;
+                }
+                let decode =
+                    |s: &[u16]| String::from_utf16(&s[..s.iter().position(|c| *c == 0).unwrap()]);
+                assert_eq!(fs::canonicalize(decode(&path)?)?, target.canonicalize()?);
+                assert_eq!(
+                    fs::canonicalize(decode(&cwd)?)?,
+                    target.parent().unwrap().canonicalize()?
+                );
+                let line = HSTRING::from(format!("sample.exe {}", decode(&args)?));
+                let mut count = 0;
+                // SAFETY: Windows owns the returned pointer array and strings as
+                // a single allocation until we free it after copying each value.
+                let parsed = unsafe {
+                    let argv = CommandLineToArgvW(&line, &mut count);
+                    ensure!(!argv.is_null());
+                    let parsed = std::slice::from_raw_parts(argv, count as usize)
+                        .iter()
+                        .skip(1)
+                        .map(|s| s.to_string())
+                        .collect::<Result<Vec<_>, _>>();
+                    let _ = LocalFree(Some(HLOCAL(argv.cast())));
+                    parsed?
+                };
+                assert_eq!(parsed, background.args);
+            }
+            fs::remove_file(&dest)?;
+            change(Some(&background), Some(&background), Repair)?.commit();
+            assert!(dest.is_file());
+            drop(change(Some(&background), None, Install)?);
+            assert!(dest.is_file());
+            change(Some(&background), None, Install)?.commit();
+            assert!(!dest.exists());
+            assert_eq!(hash_count()?, 0);
+
+            change(None, Some(&plain), Install)?.commit();
+            fs::write(&dest, b"user edit")?;
+            change(Some(&plain), Some(&plain), Repair)?.commit();
+            assert!(change(Some(&plain), Some(&background), Update).is_err());
+            change(Some(&plain), None, Uninstall)?.commit();
+            assert_eq!(hash_count()?, 0);
+            assert!(change(None, Some(&plain), Install).is_err());
+            assert_eq!(fs::read(&dest)?, b"user edit");
+            Ok(())
+        }
+
+        #[test]
         fn shell_link_rollback_and_modified_file() -> Result<()> {
             let root = tempfile::tempdir()?;
             let key = TestKey::create(root.path())?;
@@ -935,7 +1233,14 @@ mod platform {
             let dest = root.path().join("example.lnk");
             fs::write(&target, b"hello")?;
             let com = Apartment::open()?;
-            let desired = Links::from([("example".into(), (dest.clone(), target))]);
+            let desired = Links::from([(
+                "example".into(),
+                Link {
+                    dest: dest.clone(),
+                    target,
+                    arguments: String::new(),
+                },
+            )]);
             let empty = Links::new();
             let change = |before: &Links, after: &Links, op: Operation| -> Result<Undo> {
                 let mut undo = Undo::default();

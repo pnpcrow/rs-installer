@@ -112,6 +112,41 @@ pub struct Project {
     #[serde(default)]
     pub requirements: Requirements,
 }
+/// A sign-in shortcut proposal returned by startup(ctx) in the signed script.
+/// It cannot carry a command line, working directory or a consent flag.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Startup {
+    pub executable: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+impl Startup {
+    pub fn validate(&self) -> Result<()> {
+        let path = relative(&self.executable, false)?;
+        ensure!(
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
+            "startup.executable must be an installed .exe"
+        );
+        ensure!(
+            valid_arguments(&self.args) && self.args.iter().all(|a| !a.contains(['\r', '\n'])),
+            "invalid or too long startup.args"
+        );
+        Ok(())
+    }
+}
+
+fn valid_arguments(args: &[String]) -> bool {
+    args.iter().all(|a| !a.contains('\0'))
+        && args
+            .iter()
+            .map(|a| a.encode_utf16().count() + 3)
+            .sum::<usize>()
+            <= 15000
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AutoUpdate {
@@ -455,13 +490,7 @@ impl Project {
             "invalid autoupdate.notice (maximum 4096 UTF-16 units)"
         );
         ensure!(
-            auto.args.iter().all(|a| !a.contains('\0'))
-                && auto
-                    .args
-                    .iter()
-                    .map(|a| a.encode_utf16().count() + 3)
-                    .sum::<usize>()
-                    <= 15000,
+            valid_arguments(&auto.args),
             "invalid or too long autoupdate.args"
         );
         relative(&self.script, false)?;

@@ -729,6 +729,7 @@ mod desktop {
                     if data["action"] == "install"
                         && data["ok"] == true
                         && (data["data"]["desktop_shortcut"].is_object()
+                            || data["data"]["startup"].is_object()
                             || data["data"]["restart_app"] == true)
                     {
                         completed = Some(data["data"].clone());
@@ -809,11 +810,13 @@ mod desktop {
                         }
                         "finish" if !studio => {
                             let desktop = msg["desktopShortcut"].as_bool();
+                            let startup = msg["startup"].as_bool();
                             let restart = msg["restartApp"].as_bool();
                             let Some(result) = completed
                                 .as_ref()
                                 .filter(|r| {
                                     desktop.is_some() == r["desktop_shortcut"].is_object()
+                                        && startup.is_some() == r["startup"].is_object()
                                         && restart.is_some() == (r["restart_app"] == true)
                                 })
                                 .cloned()
@@ -837,6 +840,7 @@ mod desktop {
                                     engine::finish_wizard(
                                         &result,
                                         desktop,
+                                        startup,
                                         restart.then_some(&args),
                                     )
                                 };

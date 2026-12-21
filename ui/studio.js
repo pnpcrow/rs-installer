@@ -205,7 +205,7 @@ function resetWizard(previewTag) {
   wiz = { step:0, directory:path, probe:null, checking:null, multilingual,
     showLanguage:multilingual && project.localization.show_selector!==false && !explicit,
     manualLanguage:!!explicit,
-    percent:0, events:[], error:'', done:false, running:false, desktopShortcut:null, restartApp:null, finishing:false };
+    percent:0, events:[], error:'', done:false, running:false, desktopShortcut:null, startup:null, restartApp:null, finishing:false };
   useWizardLanguage(tag||project.wizard_language);
   setDetection(host.mode==='wizard'?host.detection:null);
 }
@@ -294,6 +294,10 @@ function previewShortcut() {
     return {name:project.app.name,checked:true};
   return null;
 }
+// Preview the placement only. Project code runs in the installer, never in the editor.
+function previewStartup() {
+  return !skipsScript() && startupPosition()!==-1 ? {checked:false} : null;
+}
 function needsBuildConsent(modules=selection()) {
   // Older hosts cannot rule out a build. Only an explicit negative skips consent.
   if(wiz.mode==='repair' && wiz.detection?.repair_build_required===false) return false;
@@ -303,8 +307,13 @@ function insertVariables(value) {
   return String(value ?? '').replace(/\{(name|version|publisher|description|directory)\}/g,
     (_, key) => key==='directory' ? wiz.directory : wiz.project.app[key] ?? '');
 }
-function check(action,label,checked,disabled=false) {
-  return `<label class="checkbox"><input type="checkbox" data-action="${h(action)}" ${checked?'checked':''} ${disabled?'disabled':''}><span>${label}</span></label>`;
+function check(action,label,checked,disabled=false,detail='') {
+  return `<label class="checkbox"${detail?` title="${h(detail)}"`:''}><input type="checkbox" data-action="${h(action)}" ${checked?'checked':''} ${disabled?'disabled':''}${detail?` aria-description="${h(detail)}"`:''}><span>${label}</span></label>`;
+}
+function startupCheck(offer) {
+  const detail=host.mode==='studio'?t('preview'):[offer.executable,
+    ...(offer.args??[]).map(arg=>JSON.stringify(arg))].join(' ');
+  return check('startup',th('startup'),offer.checked===true,wiz.finishing,detail);
 }
 function tlsFingerprints(tls) {
   return `<div class="tls-fingerprints">${tls.certificates.map(cert=>`<code>${h(cert.sha256)}</code>`).join('')}</div>`;
@@ -438,9 +447,10 @@ function wizard(index) {
   const last = index === steps.length-1;
   const finish = step.kind==='finish' || wiz.done;
   const shortcut = finish && (host.mode==='studio' && !preview ? previewShortcut() : wiz.desktopShortcut);
+  const startup = finish && (host.mode==='studio' && !preview ? previewStartup() : wiz.startup);
   const restart = finish && wiz.restartApp!==null;
   const finishFailed = finish && wiz.error;
-  const skip = t(restart?'skipFinish':'skipShortcut');
+  const skip = t(startup||restart?'skipFinish':'skipShortcut');
   const installing = step.kind==='install';
   const layout = Object.hasOwn(layouts,theme.layout) ? theme.layout : 'sidebar';
   const poster=layout==='poster';
@@ -481,15 +491,16 @@ function wizard(index) {
           ${!fixedBody&&step.kind!=='license'&&step.body?`<p>${h(insertVariables(step.body))}</p>`:''}
           ${wizardContents(step)}
           ${wiz.error?`<div class="wizard-error" role="alert">${h(wiz.error)}</div>`:''}
-          ${finishFailed?button(restart?'skip-finish':'skip-shortcut','',skip,skip,'secondary skip-finish'):''}
+          ${finishFailed?button(startup||restart?'skip-finish':'skip-shortcut','',skip,skip,'secondary skip-finish'):''}
         </div>
         ${guide && layout!=='sidebar'?ferris():''}
       </section>
       <footer>
         ${progressDivider(index,step.kind)}
         ${!finish ? button('cancel','',t(preview?'exit':'cancel')) : ''}
-        ${shortcut||restart?`<div class="finish-options">
+        ${shortcut||startup||restart?`<div class="finish-options">
           ${shortcut?check('desktop-shortcut',`<span title="${h(shortcut.name)}">${th('desktopShortcut')}</span>`,shortcut.checked!==false,wiz.finishing):''}
+          ${startup?startupCheck(startup):''}
           ${restart?check('restart-app',th('restartApp'),wiz.restartApp,wiz.finishing):''}
         </div>`:''}
         <div class="spacer"></div>
@@ -658,20 +669,21 @@ function startInstall() {
         updateProgress();
       },delay);
     }
-    setTimeout(()=>{ if(preview && wiz===simulation && wiz.running) finishInstall(previewShortcut()); },950);
+    setTimeout(()=>{ if(preview && wiz===simulation && wiz.running) finishInstall({desktop_shortcut:previewShortcut(),startup:previewStartup()}); },950);
   } else {
     send('install',{directory:wiz.directory, modules:[...selectedIds()],
       language:wiz.multilingual||host.language_explicit?language():undefined,
       acceptLicense:wiz.acceptLicense,allowBuild:wiz.allowBuild,mode:wiz.mode,accept_rollback:wiz.acceptRollback});
   }
 }
-function finishInstall(shortcut,restart) {
+function finishInstall(result) {
   wiz.running=false;
   wiz.done=true;
-  wiz.desktopShortcut=shortcut;
+  wiz.desktopShortcut=result?.desktop_shortcut;
+  wiz.startup=result?.startup;
   // Only the native installer knows it closed a running app. Null means
   // unavailable and false means the user explicitly opted out.
-  wiz.restartApp=host.mode==='wizard' && restart===true ? true : null;
+  wiz.restartApp=host.mode==='wizard' && result?.restart_app===true ? true : null;
   wiz.percent=100;
   goTo(Math.min(wiz.step+1,wiz.steps.length-1));
 }
@@ -725,6 +737,9 @@ function wizardAction(key, arg, el) {
       break;
     case 'desktop-shortcut':
       if(wiz.done && wiz.desktopShortcut && !wiz.finishing) wiz.desktopShortcut.checked=el.checked;
+      break;
+    case 'startup':
+      if(wiz.done && wiz.startup && !wiz.finishing) wiz.startup.checked=el.checked;
       break;
     case 'restart-app':
       if(wiz.done && wiz.restartApp!==null && !wiz.finishing) wiz.restartApp=el.checked;
@@ -1524,6 +1539,28 @@ function remapSteps(before) {
 }
 
 const hooks = ['beforeInstall','afterModule','afterInstall','migrateSettings','beforeUninstall'];
+// Locate a declaration for navigation and layout previews only. The installer
+// decides whether to make an offer after evaluating the signed hook.
+function startupPosition() {
+  return script.search(/^[ \t]*(?:function\s+startup\s*\(|(?:const|let|var)\s+startup\s*=)/m);
+}
+function startupGuide() {
+  if(skipsScript()) return info(isMachine()
+    ? '자동 실행은 현재 사용자 범위에서만 설정할 수 있습니다.'
+    : '자동 실행을 설정하려면 프로젝트에서 JavaScript 훅 제외를 해제하세요.');
+  return `<span>설치 완료 화면에서 사용자가 선택하면 다음 Windows 로그인부터 앱을 실행합니다.</span>
+    <select id="startup-example" aria-label="자동 실행 예제">
+      <option value="normal">일반 실행</option>
+      <option value="background">백그라운드 실행 · --background</option>
+    </select>
+    ${startupButton(false)}
+    <span><code>ctx.executable</code>은 기본 EXE입니다. 직접 지정하려면 <code>"bin/App.exe"</code>처럼 설치 폴더 기준 경로를 넣으세요. 선택한 모듈의 EXE 목록은 <code>ctx.executables</code>에서 확인할 수 있습니다.</span>
+    <span><code>args</code> 배열에는 앱이 지원하는 인수만 넣으세요. <code>null</code>을 반환하면 옵션을 숨깁니다.</span>`;
+}
+function startupButton(existing) {
+  return button('hook:startup',existing?'right':'plus','startup(ctx)',
+    existing?'자동 실행 함수로 이동':'자동 실행 예제 추가','hook');
+}
 function textEditor(isScript) {
   const text=isScript ? script : JSON.stringify(project,null,2);
   const scriptLabel=isMachine()?'모든 사용자 범위에서는 실행되지 않음':
@@ -1540,6 +1577,10 @@ function textEditor(isScript) {
       <div class="heading">${icon('script')}스크립트 도우미</div>
       <div class="group"><b>이벤트</b>
         ${hooks.map(name=>button('hook:'+name,'plus',name+'(ctx)','함수 추가 또는 이동','hook')).join('')}
+      </div>
+      <div class="group help startup-guide">
+        <b>로그인 시 자동 실행</b>
+        ${startupGuide()}
       </div>
       <div class="group help">
         <b>컨텍스트 · ctx</b>
@@ -1590,15 +1631,27 @@ function updateLines() {
   }
   updateHighlighting(editor.value);
   syncEditor();
+  const example=$('#startup-example');
+  if(example) {
+    const existing=startupPosition()!==-1;
+    if(example.hidden!==existing) {
+      example.hidden=existing;
+      $('[data-action="hook:startup"]').outerHTML=startupButton(existing);
+    }
+  }
 }
 function insertHook(name) {
   const editor=$('#code');
-  let pos=script.indexOf('function '+name+'(');
+  const startup=name==='startup';
+  let pos=startup?startupPosition():script.indexOf('function '+name+'(');
   if(pos===-1) {
-    const suffix=`\nfunction ${name}(ctx) {\n  \n}\n`;
+    const body=startup?`const executable = ctx.executable;
+  if (!executable) return null;
+  return { executable, args: ${$('#startup-example').value==='background'?'["--background"]':'[]'} };`:'';
+    const suffix=`\nfunction ${name}(ctx) {\n  ${body}\n}\n`;
     script+=suffix;
     editor.value=script;
-    pos=script.length-3;
+    pos=script.length-3-body.length;
     remember();
     updateLines();
   }
@@ -1716,7 +1769,7 @@ function closeWindow({native=false,retry=false}={}) {
   }
   if(host.mode==='studio') confirmDiscard(()=>send('quit'));
   else if(wiz.running) ask(t('stop'),`<p>${th('stopQuestion')}</p>`,t('stop'),()=>send('cancel'));
-  else if(wiz.done && (wiz.desktopShortcut || wiz.restartApp!==null)) {
+  else if(wiz.done && (wiz.desktopShortcut || wiz.startup || wiz.restartApp!==null)) {
     if(wiz.finishing) return;
     // After an error only an explicit Retry may perform finish actions again.
     if(wiz.error && !retry) return send('quit');
@@ -1724,6 +1777,7 @@ function closeWindow({native=false,retry=false}={}) {
     wiz.error='';
     refreshWizard();
     send('finish',{desktopShortcut:wiz.desktopShortcut?wiz.desktopShortcut.checked!==false:undefined,
+      startup:wiz.startup?wiz.startup.checked===true:undefined,
       restartApp:wiz.restartApp??undefined});
   } else send('quit');
 }
@@ -2261,7 +2315,7 @@ window.receive = data => {
     updateProgress();
   } else if(data.type==='result') {
     if(data.action==='install') {
-      if(data.ok) finishInstall(data.data?.desktop_shortcut,data.data?.restart_app);
+      if(data.ok) finishInstall(data.data);
       else {
         wiz.running=false;
         wiz.error=data.message||t('error');
@@ -2270,7 +2324,7 @@ window.receive = data => {
     } else if(data.action==='finish' && host.mode==='wizard' && wiz.finishing) {
       if(data.ok) return send('quit');
       wiz.finishing=false;
-      wiz.error=[t(wiz.restartApp!==null?'finishFailed':'shortcutFailed'),data.message].filter(Boolean).join('\n');
+      wiz.error=[t(wiz.startup||wiz.restartApp!==null?'finishFailed':'shortcutFailed'),data.message].filter(Boolean).join('\n');
       refreshWizard();
       $('.skip-finish').scrollIntoView({block:'end'});
       $('.finish-options input').focus({preventScroll:true});

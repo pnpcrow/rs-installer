@@ -15,6 +15,7 @@ mod autoupdate;
 mod desktop_choice;
 mod maintenance;
 mod settings;
+mod startup;
 #[cfg(windows)]
 pub(crate) use autoupdate::{check_image, launch_installed};
 #[cfg(windows)]
@@ -35,7 +36,7 @@ type Register<'a> = dyn FnMut(Operation, &Options) -> Result<Value> + 'a;
 
 #[derive(Default, Clone, clap::Args)]
 pub struct Options {
-    /// The interactive wizard collects shortcut and restart choices at Finish.
+    /// The interactive wizard collects shortcut, sign-in and restart choices at Finish.
     #[arg(skip)]
     pub defer_desktop: bool,
     /// Use an embedded wizard language (e.g. en, ko or fr-CA) without a language prompt
@@ -91,6 +92,9 @@ struct Receipt {
     /// None for old or unattended installs with no interactive decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     desktop_shortcut: Option<bool>,
+    /// The installed sign-in proposal and its independent user preference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    startup: Option<startup::Choice>,
     /// The MSI product owns registration and removal of this installation.
     #[serde(default)]
     managed: bool,
@@ -168,6 +172,9 @@ fn read_receipt(dir: &Path) -> Result<Option<Receipt>> {
     receipt.project.resolve(Some(&receipt.modules))?;
     for file in receipt.files.keys().chain(&receipt.retained_settings) {
         relative(file, false)?;
+    }
+    if let Some(startup) = &receipt.startup {
+        startup.validate_receipt(&receipt)?;
     }
     Ok(Some(receipt))
 }
@@ -459,7 +466,7 @@ fn install_maintenance(
 }
 
 pub fn run(bundle: Bundle, op: Operation, opts: Options, report: &mut Report) -> Result<Value> {
-    run_inner(bundle, op, opts, report, None)
+    run_inner(bundle, op, opts, report, None, &integration::startup)
 }
 
 /// Stage the same user payload as a standalone setup. Hold the file and
@@ -471,7 +478,14 @@ pub fn run_managed(
     report: &mut Report,
     commit: &mut Register,
 ) -> Result<Value> {
-    run_inner(bundle, op, opts, report, Some(commit))
+    run_inner(
+        bundle,
+        op,
+        opts,
+        report,
+        Some(commit),
+        &integration::startup,
+    )
 }
 
 fn lock_destination(dir: &Path, busy: &str) -> Result<File> {
@@ -493,6 +507,7 @@ fn run_inner(
     opts: Options,
     report: &mut Report,
     register: Option<&mut Register>,
+    sign_in: &startup::Apply,
 ) -> Result<Value> {
     let original = &bundle.source.project;
     ensure!(
@@ -654,6 +669,16 @@ fn run_inner(
     } else {
         None
     };
+    // Keep repair bound to the existing installation, even if the user
+    // supplies another build of the same version or no modules need staging.
+    let prior_startup = previous.as_ref().and_then(|r| r.startup.as_ref());
+    let startup = if repair {
+        prior_startup.cloned()
+    } else if let Some(hooks) = &mut hooks {
+        startup::propose(hooks, &ctx, &p, &outputs, stage.path(), prior_startup)?
+    } else {
+        None
+    };
     let mut auto_target = None;
     let mut restart_name = None;
     let mut closed = None;
@@ -709,6 +734,7 @@ fn run_inner(
                     language: Some(lang.clone()),
                     source_license_sha256: autoupdate::source_license(&bundle.source.project),
                     desktop_shortcut: preference,
+                    startup: startup.clone(),
                     managed,
                     modules: ids.clone(),
                     certificate: cert,
@@ -891,6 +917,25 @@ fn run_inner(
         &maintenance,
         op,
     )?;
+    let before = previous
+        .as_ref()
+        .and_then(|r| r.startup.as_ref())
+        .and_then(startup::Choice::active);
+    let after = startup.as_ref().and_then(startup::Choice::active);
+    if let Some(choice) = startup.as_ref().filter(|s| s.enabled) {
+        let installed = if repair {
+            &previous.as_ref().context("missing receipt")?.files
+        } else {
+            &files
+        };
+        choice.verify(&dir, installed)?;
+    }
+    let startup_changes = sign_in(&dir, &p.app.id, before, after, op)?;
+    let startup_offer = if opts.defer_desktop {
+        startup.as_ref().map(|s| s.offer(&dir)).transpose()?
+    } else {
+        None
+    };
     report(99, localization::text(&p, &lang, "savingChanges"))?;
     let registration = if let Some(commit) = register {
         let resolved = Options {
@@ -905,6 +950,7 @@ fn run_inner(
         None
     };
     system.commit();
+    startup_changes.commit();
     changed.commit();
     if let Some((c, _temp)) = maintenance_changes {
         c.commit()
@@ -946,6 +992,9 @@ fn run_inner(
     }
     if let Some(offer) = offer {
         result["desktop_shortcut"] = offer;
+    }
+    if let Some(offer) = startup_offer {
+        result["startup"] = offer;
     }
     if let Some(target) = restart {
         result["restart_app"] = json!(true);

@@ -143,9 +143,61 @@ function afterInstall(ctx) {
 | `beforeInstall(ctx)` | 설치·복구 사전 검사 후 |
 | `afterModule(ctx)` | 선택한 모듈 하나를 임시 폴더에 준비한 뒤, 의존성 순서대로 호출 |
 | `afterInstall(ctx)` | 모든 파일 준비 후, 설치 경로에 반영하기 전 |
+| `startup(ctx)` | 새 설치·업데이트·재설치·다운그레이드의 `afterInstall` 직후. [로그인 시 자동 실행](#로그인-시-자동-실행)에 사용할 실행 파일과 인수 반환 |
 | `migrateSettings(ctx)` | 업데이트 시 `afterInstall` 이후, 설치 폴더 반영 전. [설정 변환 예제](maintenance.md) |
 | `beforeUninstall(ctx)` | 기존 파일을 제거하기 전. 파일 생성 불가 |
 
 `ctx`에는 `app`, `directory`, `modules`(ID 배열), `module`(현재 ID 또는 null), `os`, `arch`, `language`, `variables`, `operation`, `previousVersion`, `settingsVersion`, `upgrading`, `repairing`, `autoupdate`가 있습니다. `ctx.autoupdate`는 앱에서 `--autoupdate`로 실행한 경우에만 참입니다. `log(text)`는 진행 로그를 남깁니다. `writeFile(relativePath, text)`와 `writeIni(relativePath, sections)`는 임시 폴더에 UTF-8 파일을 만들고 관리 목록에 포함합니다. 설정 변환 단계에서 선언한 기본 설정 파일을 교체할 수 있습니다. 다른 훅에서는 중복 경로를 거부합니다. 복구할 파일이 없으면 설치 훅은 실행되지 않습니다.
 
 Node.js의 `require`, 브라우저 DOM, 셸, 호스트 파일 시스템 API를 제공하지 않습니다. 반복 횟수·재귀 깊이·출력 크기를 제한합니다. JavaScript 엔진 자체는 강한 격리 경계가 아니므로 신뢰하는 프로젝트만 사용하세요.
+
+## 로그인 시 자동 실행
+
+완료 화면의 **시스템 실행시 자동으로 실행**은 처음에는 꺼져 있습니다. 사용자가 선택하고 설치를 마치면 설치기가 [현재 사용자의 Windows 시작프로그램 폴더](https://support.microsoft.com/en-us/windows/experience/startup-boot/configure-startup-applications-in-windows)에 바로가기를 만듭니다. 다음 로그인부터 Windows가 이 바로가기로 앱을 실행합니다. **앱 다시 시작**은 설치 직후 앱을 한 번 여는 별도 선택입니다.
+
+1. Studio의 **프로젝트 → 패키지 형식**에서 설치 범위를 **현재 사용자**로 설정합니다. MSI를 함께 빌드한다면 **EXE와 MSI 모두에서 JavaScript 훅 제외**를 해제합니다. 이 기능은 스크립트를 포함하는 사용자용 EXE와 공통 엔진 MSI에서 지원합니다.
+2. **스크립트 → 스크립트 도우미 → 로그인 시 자동 실행**에서 **일반 실행** 또는 **백그라운드 실행 · --background**를 선택하고 **startup(ctx)**를 누릅니다. 함수가 이미 있으면 해당 위치로 이동합니다.
+3. 실행 파일과 인수를 앱에 맞게 수정하고 빌드합니다. **미리 보기**와 `rsi validate`는 훅을 실행하지 않습니다. 설치기가 실제로 선택한 모듈의 파일을 준비한 뒤 반환값을 검증하므로 빌드한 설치 파일로도 확인하세요.
+
+![Studio 스크립트 도우미에서 자동 실행 예제 선택](startup-script.png)
+
+### 실행 방법 지정
+
+아래 예제 중 하나를 사용하세요. `executable`은 설치 폴더 기준 상대 경로입니다. 필수 모듈에 포함한 앱을 인수 없이 실행하려면 경로만 반환합니다.
+
+```js
+function startup(ctx) {
+  return { executable: "bin/Notes.exe" };
+}
+```
+
+기본 실행 파일로 백그라운드 모드를 시작하려면 앱이 지원하는 인수를 `args` 배열에 하나씩 넣습니다. `ctx.executable`은 설치기가 추천한 EXE 경로이며, 대상을 정할 수 없으면 `null`입니다.
+
+```js
+function startup(ctx) {
+  if (!ctx.executable) return null;
+  return { executable: ctx.executable, args: ["--background"] };
+}
+```
+
+`--background`는 예시입니다. 이 인수의 동작은 앱에서 구현해야 합니다. 셸을 거치지 않으므로 공백이 있는 인수도 문자열 하나로 전달하세요. 인수는 설치 기록과 바로가기에 남으므로 암호나 토큰을 넣지 마세요.
+
+선택 모듈의 앱이 설치될 때만 옵션을 제공하려면 `ctx.executables`에서 대상 경로를 확인하세요. 이 배열에는 선택한 모듈의 EXE 경로가 `/` 구분자로 표시됩니다. 설정 파일, 서비스 실행 파일, `writeFile`로 만든 파일은 제외됩니다. 목록에 없는 대상을 지정하면 설치가 중단됩니다.
+
+```js
+function startup(ctx) {
+  const executable = "sync/NotesSync.exe";
+  if (!ctx.executables.includes(executable)) return null;
+  return { executable, args: ["--sync", "--profile", "Work Notes"] };
+}
+```
+
+함수를 생략하거나 `null`을 반환하면 옵션이 표시되지 않습니다. 체크 여부는 사용자가 결정합니다. 이 훅에서는 `executable`과 `args`만 반환할 수 있으며 `log`, `writeFile`, `writeIni`를 호출할 수 없습니다.
+
+![설치 완료 화면에서 자동 실행 여부 선택](startup-fresh.png)
+
+### 유지 관리 시 선택 반영
+
+- 업데이트·재설치·다운그레이드에서는 실행 경로와 인수가 그대로면 이전 선택을 유지합니다. 둘 중 하나가 바뀌면 사용자가 다시 동의해야 합니다. 무인 설치에서는 자동 실행을 새로 켜지 않습니다.
+- 복구는 `startup(ctx)`를 다시 호출하지 않고 기존 설치 기록을 사용합니다.
+- 사용자가 선택을 해제하거나 새 버전에서 자동 실행 옵션을 없애거나 앱을 제거하면 설치기가 만든 바로가기를 삭제합니다. 사용자가 수정한 바로가기는 보존합니다.

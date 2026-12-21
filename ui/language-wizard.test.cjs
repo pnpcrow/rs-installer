@@ -32,7 +32,7 @@ project.localization={translations:{
   ja:{name:'日本語',base:'en',strings:{
     'step.welcome.title':unsafe, 'step.license.body':unsafe, 'ui.accept':unsafe, 'ui.license':unsafe,
     'ui.termsRead':unsafe, 'ui.next':unsafe, 'ui.cancel':unsafe, 'ui.chooseLanguage':unsafe,
-    'ui.desktopShortcut':unsafe, 'ui.restartApp':unsafe, 'ui.operation':unsafe, 'ui.rollbackTitle':unsafe, 'ui.acceptRollback':unsafe
+    'ui.desktopShortcut':unsafe, 'ui.startup':unsafe, 'ui.restartApp':unsafe, 'ui.operation':unsafe, 'ui.rollbackTitle':unsafe, 'ui.acceptRollback':unsafe
   }}
 }};
 const maintenance={choices:['rollback'],action:'rollback',installed_version:'2.0.0',modules:['core']};
@@ -194,8 +194,10 @@ async function run(browser) {
   await click('agree-rollback');
   await next(); await next();
   assert.equal((await last()).action,'install');
-  await receive({type:'result',action:'install',ok:true,data:{desktop_shortcut:{name:unsafe},restart_app:true}});
-  assert.deepEqual(await el('.finish-options label').allInnerTexts(),[unsafe,unsafe]);
+  await receive({type:'result',action:'install',ok:true,data:{desktop_shortcut:{name:unsafe},restart_app:true,
+    startup:{executable:'App.exe',args:[unsafe]}}});
+  assert.deepEqual(await el('.finish-options label').allInnerTexts(),[unsafe,unsafe,unsafe]);
+  assert.equal(await button('startup').getAttribute('aria-description'),'App.exe '+JSON.stringify(unsafe));
   assert.equal(await el('#wizard img').count(),0);
 
   // If the license comes first, switching the language requires fresh consent.

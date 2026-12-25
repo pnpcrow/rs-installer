@@ -15,6 +15,9 @@ use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
 };
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
+#[path = "support/registry.rs"]
+mod registry;
+
 fn rsi(action: &str, path: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rsi"));
     cmd.env_remove("RSI_SIGN_THUMBPRINT")
@@ -451,8 +454,10 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let id = format!("RsiPair{}", Uuid::new_v4().simple());
+    let registry = registry::Registry::new()?;
     let directory = root.join("한글 app folder");
     let mut p = invoke(rsi("init", root).args(["--id", &id, "--name", &id]))?["project"].take();
+    p["registry"] = registry.entries();
     p["settings"]["files"] = json!(["settings.ini"]);
     p["localization"] = json!({
         "auto_detect":false,
@@ -514,6 +519,7 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
         "install"
     );
     let locale = directory.join("locale");
+    registry.assert_values(Some("1.0.0"))?;
     assert_eq!(fs::read_to_string(&locale)?, "fr-CA");
     assert_eq!(one.plan()?["language"], "fr-CA");
     assert_eq!(product_state(&one.code), INSTALLSTATE_DEFAULT);
@@ -540,6 +546,7 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
     assert_eq!(fs::read_to_string(&settings)?, "user");
     assert_eq!(two.plan()?["language"], "fr-CA");
     two.install(&["--accept-license"], "update")?;
+    registry.assert_values(Some("2.0.0"))?;
     assert_eq!(product_state(&one.code), INSTALLSTATE_UNKNOWN);
     assert_eq!(fs::read_to_string(&stamp)?, "2.0.0");
     assert_eq!(fs::read_to_string(&locale)?, "fr-CA");
@@ -552,6 +559,7 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
         "rollback"
     );
     assert_eq!(product_state(&two.code), INSTALLSTATE_UNKNOWN);
+    registry.assert_values(Some("1.0.0"))?;
     assert_eq!(fs::read_to_string(&settings)?, "user");
     assert_eq!(fs::read_to_string(&readme)?, "1.0.0");
     assert_eq!(fs::read_to_string(&locale)?, "fr-CA");
@@ -561,6 +569,7 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
         "ARP uninstall failed"
     );
     assert!(!stamp.exists() && !readme.exists() && !locale.exists());
+    registry.assert_values(None)?;
     assert_eq!(product_state(&one.code), INSTALLSTATE_UNKNOWN);
     // A raw silent MSI still installs the payload and runs JavaScript.
     use std::os::windows::process::CommandExt;
@@ -575,8 +584,10 @@ fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
         "raw silent install failed"
     );
     assert_eq!(fs::read_to_string(stamp)?, "2.0.0");
+    registry.assert_values(Some("2.0.0"))?;
     assert_eq!(fs::read_to_string(locale)?, "ko");
     run(two.command("uninstall").arg("--dir").arg(&directory))?;
+    registry.assert_values(None)?;
     assert_eq!(product_state(&two.code), INSTALLSTATE_UNKNOWN);
     Ok(())
 }

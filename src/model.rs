@@ -352,7 +352,8 @@ pub struct Registry {
     pub key: String,
     pub name: String,
     pub value: String,
-    /// Keep an existing user preference, supplying the default only if missing.
+    /// Keep existing user settings, seeding only missing values. Otherwise the
+    /// shared engine reuses exact external matches and rejects conflicting data.
     #[serde(default)]
     pub preserve: bool,
 }

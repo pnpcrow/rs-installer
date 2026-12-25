@@ -3,6 +3,8 @@
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+#[path = "support/registry.rs"]
+mod registry;
 use std::{
     fs,
     io::Write,
@@ -84,6 +86,71 @@ fn build(root: &Path) -> Result<(PathBuf, String)> {
         .context("missing signing identity")?;
     assert_eq!(pin.len(), 64);
     Ok((PathBuf::from(exe), pin.to_owned()))
+}
+
+#[test]
+fn standalone_registry_ownership_survives_maintenance_and_failed_update() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let dir = root.join("app");
+    let registry = registry::Registry::new()?;
+    let key = &registry.key;
+    let id = format!("RsiReg{}", uuid::Uuid::new_v4().simple());
+    invoke(author(root, "init").args(["--id", &id]), "")?;
+    let patch = json!({"register_uninstaller":false, "registry":registry.entries()});
+    invoke(&mut author(root, "apply"), &patch.to_string())?;
+    let (one, _) = build(root)?;
+    invoke(
+        author(root, "set").args(["/app/version", "-"]),
+        r#""2.0.0""#,
+    )?;
+    let (two, _) = build(root)?;
+    let run = |exe: &Path, action: &str, args: &[&str]| {
+        invoke(
+            command(exe, root)
+                .args([action, "--silent", "--dir"])
+                .arg(&dir)
+                .args(args),
+            "",
+        )
+    };
+    let receipt = dir.join(".rsi-receipt.json");
+    run(&one, "install", &[])?;
+    registry.assert_values(Some("1.0.0"))?;
+    let installed = fs::read(&receipt)?;
+    let record: Value = serde_json::from_slice(&installed)?;
+    assert_eq!(record["project"]["registry"].as_array().unwrap().len(), 1);
+    assert_eq!(record["project"]["registry"][0]["name"], "Build");
+    assert_eq!(record["external_registry"][0]["name"], "DisplayName");
+    key.set_value("DisplayName", &"private edit")?;
+    run(&one, "install", &["--mode", "repair"])?;
+    let error = run(&two, "install", &[]).unwrap_err().to_string();
+    assert!(error.contains("기존 레지스트리 값"));
+    assert!(error.contains("DisplayName") && !error.contains("private edit"));
+    assert_eq!(fs::read(&receipt)?, installed);
+    assert_eq!(key.get_value::<String, _>("DisplayName")?, "private edit");
+    assert_eq!(key.get_value::<String, _>("Build")?, "1.0.0");
+    key.set_value("DisplayName", &"Overlay")?;
+    run(&two, "install", &[])?;
+    registry.assert_values(Some("2.0.0"))?;
+    run(
+        &one,
+        "install",
+        &["--mode", "rollback", "--accept-rollback"],
+    )?;
+    run(&one, "install", &["--mode", "reinstall"])?;
+    registry.assert_values(Some("1.0.0"))?;
+    run(&one, "uninstall", &[])?;
+    registry.assert_values(None)?;
+
+    // A missing external default becomes ours only if we actually recreate it.
+    run(&one, "install", &[])?;
+    key.delete_value("DisplayName")?;
+    run(&one, "install", &["--mode", "repair"])?;
+    registry.assert_values(Some("1.0.0"))?;
+    run(&one, "uninstall", &[])?;
+    assert_eq!(key.query_info()?.values, 0);
+    Ok(())
 }
 
 #[test]

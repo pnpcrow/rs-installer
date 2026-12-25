@@ -6,6 +6,16 @@ pub use platform::{Undo, apply, installed_location, known_folder, startup};
 #[cfg(all(windows, test))]
 pub use platform::{desktop_at as test_desktop, startup_at as test_startup};
 
+/// Only report the location. The current registry data can be private.
+#[derive(Debug)]
+pub struct RegistryCollision(pub String);
+
+impl std::fmt::Display for RegistryCollision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Registry collision at {}", self.0)
+    }
+}
+
 /// Apply the finish-page choice without rewriting Start menu shortcuts,
 /// registry settings or the uninstall entry. Commit after saving the choice.
 #[cfg(windows)]
@@ -37,6 +47,10 @@ pub struct Undo;
 #[cfg(not(windows))]
 impl Undo {
     pub fn commit(self) {}
+
+    pub fn is_external(&self, _: &crate::model::Registry) -> bool {
+        false
+    }
 }
 
 #[cfg(not(windows))]
@@ -190,6 +204,9 @@ mod platform {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum WriteMode {
         ManageOwned,
+        // Only project values can be supplied by another application.
+        // Never adopt or share internal shortcut hashes or uninstall entries.
+        Project,
         FillMissing,
     }
 
@@ -215,6 +232,7 @@ mod platform {
     #[must_use = "commit integration changes after the install transaction succeeds"]
     pub struct Undo {
         writes: Vec<Write>,
+        external: BTreeSet<(String, String)>,
         links: Vec<Changes>,
         // Drop after Changes so any new links moved back during rollback
         // are cleaned up at their original temporary paths.
@@ -223,6 +241,13 @@ mod platform {
     }
 
     impl Undo {
+        pub fn is_external(&self, entry: &crate::model::Registry) -> bool {
+            !entry.preserve
+                && self
+                    .external
+                    .contains(&(entry.key.to_lowercase(), entry.name.to_lowercase()))
+        }
+
         /// Remove only exact matches. An upgrade must not overwrite changes
         /// made by the user or by a separate installation.
         fn write(
@@ -235,10 +260,23 @@ mod platform {
         ) -> Result<()> {
             let current = read(key, name)?;
             if mode == WriteMode::FillMissing && (current.is_some() || new.is_none()) {
+                // A repair also visits unowned defaults. Only claim a value
+                // if this transaction actually had to recreate it.
+                if expected.is_none() && new.is_some() {
+                    self.external
+                        .insert((key.to_lowercase(), name.to_lowercase()));
+                }
                 return Ok(());
             }
             if current.is_some() && !equals(&current, expected) {
-                ensure!(new.is_none(), "Registry collision at HKCU\\{key} [{name}]");
+                if mode == WriteMode::Project && equals(&current, new) {
+                    self.external
+                        .insert((key.to_lowercase(), name.to_lowercase()));
+                    return Ok(());
+                }
+                if new.is_some() {
+                    bail!(super::RegistryCollision(format!(r"HKCU\{key} [{name}]")));
+                }
                 return Ok(());
             }
             if equals(&current, new) {
@@ -306,7 +344,7 @@ mod platform {
         key: String,
         name: String,
         value: String,
-        preserve: bool,
+        mode: WriteMode,
     }
 
     type Registry = BTreeMap<(String, String), Entry>;
@@ -322,7 +360,7 @@ mod platform {
         };
         let app = &project.app;
         let dir = directory.to_str().context("Invalid installation path")?;
-        let mut insert = |key: &str, name: &str, value: String, preserve: bool| -> Result<()> {
+        let mut insert = |key: &str, name: &str, value: String, mode: WriteMode| -> Result<()> {
             ensure!(
                 !value.contains('\0') && !key.contains('\0') && !name.contains('\0'),
                 "Invalid registry string"
@@ -335,7 +373,7 @@ mod platform {
                         key: key.into(),
                         name: name.into(),
                         value,
-                        preserve
+                        mode
                     }
                 )
                 .is_none(),
@@ -354,7 +392,12 @@ mod platform {
                 .replace("{name}", &app.name)
                 .replace("{version}", &app.version)
                 .replace("{directory}", dir);
-            insert(key, &entry.name, value, entry.preserve)?;
+            let mode = if entry.preserve {
+                WriteMode::FillMissing
+            } else {
+                WriteMode::Project
+            };
+            insert(key, &entry.name, value, mode)?;
         }
         if project.register_uninstaller {
             let key = format!(r"{UNINSTALL}\RSI-{}", app.id);
@@ -376,7 +419,7 @@ mod platform {
                 ("QuietUninstallString", format!("{command} --silent")),
                 ("UninstallString", command),
             ] {
-                insert(&key, name, value, false)?;
+                insert(&key, name, value, WriteMode::ManageOwned)?;
             }
         }
         Ok(map)
@@ -792,11 +835,14 @@ mod platform {
             // A preserved setting may predate this install, outlive an uninstall
             // or have been introduced in a newer version than a rollback target.
             let mode = if op == Operation::Repair
-                || previous.into_iter().chain(next).any(|v| v.preserve)
+                || previous
+                    .into_iter()
+                    .chain(next)
+                    .any(|v| v.mode == WriteMode::FillMissing)
             {
                 WriteMode::FillMissing
             } else {
-                WriteMode::ManageOwned
+                entry.mode
             };
             undo.write(
                 &entry.key,
@@ -933,6 +979,46 @@ mod platform {
         }
 
         #[test]
+        fn registry_matches_only_exact_project_strings_and_rolls_back_on_conflict() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let key = TestKey::create(root.path())?;
+            let reg = hkcu().open_subkey_with_flags(&key.0, KEY_READ | KEY_SET_VALUE)?;
+            let mut p: Project = serde_json::from_str(crate::project::TEMPLATE)?;
+            p.register_uninstaller = false;
+            p.shortcuts.clear();
+            p.registry = serde_json::from_value(serde_json::json!([
+                {"key":key.0,"name":"A","value":"created"},
+                {"key":key.0,"name":"DisplayName","value":"{name}"},
+                {"key":key.0,"name":"Z","value":"1"}
+            ]))?;
+            let dir = root.path();
+            let install = || apply(dir, None, Some(&p), dir, Operation::Install);
+            reg.set_value("DISPLAYNAME", &p.app.name)?;
+            reg.set_value("Z", &1u32)?;
+            assert!(install().is_err(), "REG_DWORD must not match REG_SZ");
+            assert!(read(&key.0, "A")?.is_none());
+            assert_eq!(reg.get_value::<u32, _>("Z")?, 1);
+            reg.set_value("Z", &"1")?;
+            let applied = install()?;
+            assert!(!applied.is_external(&p.registry[0]));
+            assert!(applied.is_external(&p.registry[1]));
+            assert!(applied.is_external(&p.registry[2]));
+            assert_eq!(applied.writes.len(), 1);
+            drop(applied);
+            assert!(read(&key.0, "A")?.is_none());
+            assert_eq!(reg.get_value::<String, _>("DisplayName")?, p.app.name);
+            assert_eq!(reg.get_value::<String, _>("Z")?, "1");
+
+            // Internal ownership checks must never accept a matching foreign hash.
+            let mut undo = Undo::default();
+            assert!(
+                undo.write(&key.0, "Z", None, Some(&"1".into()), WriteMode::ManageOwned)
+                    .is_err()
+            );
+            Ok(())
+        }
+
+        #[test]
         fn registry_rollback_upgrade_and_modified_value() -> Result<()> {
             let root = tempfile::tempdir()?;
             let dir = root.path().join("테스트 앱");
@@ -958,7 +1044,7 @@ mod platform {
                     .values()
                     .any(|entry| entry.name == "QuietUninstallString"
                         && entry.value == expected
-                        && !entry.preserve)
+                        && entry.mode == WriteMode::ManageOwned)
             );
 
             p.register_uninstaller = false;
@@ -974,7 +1060,10 @@ mod platform {
             let first = format!("{} {} {}", p.app.name, p.app.version, dir.display());
             let current = || hkcu().open_subkey(&key.0)?.get_value::<String, _>("App");
             assert_eq!(current()?, first);
-            assert!(apply(&dir, None, Some(&p), &maintenance, Operation::Install).is_err());
+            let shared = apply(&dir, None, Some(&p), &maintenance, Operation::Install)?;
+            assert!(shared.is_external(&p.registry[0]));
+            assert!(shared.writes.is_empty());
+            shared.commit();
             let mut update = p.clone();
             update.app.version = "9.0.0".into();
             {

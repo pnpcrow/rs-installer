@@ -1108,6 +1108,13 @@ function appSettings() {
       ${button('manage-languages','translations','다국어','다국어 편집기 열기','outline')}</div>
   </section>`;
 }
+function registryHint() {
+  if(!project.registry.length) return '';
+  const native='Windows Installer가 직접 관리하는 값은 설정 유지를 선택해도 앱을 제거하면 삭제될 수 있습니다.';
+  if(isMachine()) return info(native);
+  const shared='사용자용 공통 엔진은 앱이 이미 등록한 값이 같으면 그대로 두고, 다르면 설치를 중단합니다. ‘설정 유지’를 선택하면 기존 값이 달라도 유지하고 누락된 값만 채웁니다.';
+  return info(isMsi()?shared+' '+native:shared);
+}
 function windowsSettings() {
   return `<section id="system">
     <h2>${projectSections.system}</h2>
@@ -1120,6 +1127,7 @@ function windowsSettings() {
     <small>실행할 EXE를 찾으면 설치 완료 화면에서 바탕화면 아이콘 만들기가 기본으로 선택됩니다.</small>
     ${addRow('registry','레지스트리 · '+(isMachine()?'HKLM':'HKCU'),p=>field(p+'key','키','text','Software\\MyApp')+
       field(p+'name','이름')+field(p+'value','문자열 값')+field(p+'preserve','설정 유지','bool'))}
+    ${registryHint()}
   </section>`;
 }
 function maintenanceSettings() {

@@ -54,7 +54,7 @@ rsi verify $result.msi.output
 | `script` | UTF-8 JavaScript 파일. 기본값은 `hooks.js` |
 | `register_uninstaller` | Windows 설치된 앱 목록에 등록. 기본값은 `true` |
 | `shortcuts` | 예시 항목 `{"location":"start_menu","name":"Notes","path":"bin/notes.exe"}`. `desktop`도 지원 |
-| `registry` | 현재 사용자 HKCU 또는 모든 사용자 HKLM 문자열 값. 유지할 설정 예시 `{"key":"Software\\Example\\Notes","name":"Theme","value":"light","preserve":true}` |
+| `registry` | 현재 사용자 HKCU 또는 모든 사용자 HKLM 문자열 값. 유지할 설정 예시 `{"key":"Software\\Example\\Notes","name":"Theme","value":"light","preserve":true}` · [기존 값과 충돌 처리](maintenance.md#레지스트리-값이-이미-있는-경우) |
 
 단계는 `welcome`, `license`, `components`, `directory`, `review`, `custom`, `install`, `finish` 중에서 선택합니다. `custom`은 여러 개 둘 수 있습니다. 최소 한 개의 사전 단계 뒤에 `install`과 `finish`를 순서대로 둡니다. 선택 사항인 [사용권 계약](eula.md)은 `steps`의 `license` 단계에 전문을 저장하며 `welcome` 바로 뒤에 위치합니다. 시작 단계가 없으면 첫 단계입니다. 문구에 `{name}`, `{version}`, `{publisher}`, `{description}`, `{directory}`를 쓸 수 있습니다. 레지스트리 값에서는 이름, 버전, 설치 경로를 지원합니다.
 

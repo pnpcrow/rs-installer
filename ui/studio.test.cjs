@@ -211,6 +211,7 @@ async function run(browser) {
   await screenshot('modules');
   await click('tab:project');
   await click('insert:registry');
+  assert.match(await page.locator('#system .hint').innerText(),/값이 같으면 그대로 두고/);
   await bind('registry.0.value').fill('Test');
   assert.equal(await bind('registry.0.preserve').isChecked(),false);
   await bind('registry.0.preserve').check();

@@ -85,6 +85,10 @@ fn parse_variable(value: &str) -> std::result::Result<(String, String), String> 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     project: Project,
+    /// Defaults already present before installation. Keep them out of the
+    /// ownership list even for older uninstallers that ignore this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    external_registry: Vec<model::Registry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -716,42 +720,14 @@ fn run_inner(
             }
             .run(hooks, &ctx, &bundle.source.project, report)?;
         }
-        if !repair {
-            if opts.defer_desktop || preference.is_some() {
-                launchers = crate::desktop::candidates(&p, outputs.values().flatten());
-                desktop_choice::prepare(
-                    &mut p.shortcuts,
-                    previous.as_ref(),
-                    &launchers,
-                    opts.defer_desktop,
-                );
-            }
-            let retained_settings = settings::retained(previous.as_ref(), &p, &files);
-            save_receipt(
-                &stage.path().join(RECEIPT),
-                &Receipt {
-                    project: p.clone(),
-                    language: Some(lang.clone()),
-                    source_license_sha256: autoupdate::source_license(&bundle.source.project),
-                    desktop_shortcut: preference,
-                    startup: startup.clone(),
-                    managed,
-                    modules: ids.clone(),
-                    certificate: cert,
-                    package: hash.clone(),
-                    files: files.clone(),
-                    outputs,
-                    retained_settings,
-                    legacy_protection: None,
-                    settings_version: if matches!(op, Operation::Reinstall | Operation::Rollback) {
-                        settings_version.cloned()
-                    } else {
-                        Some(p.app.version.clone())
-                    },
-                    variables,
-                },
-                bundle.legacy,
-            )?;
+        if !repair && (opts.defer_desktop || preference.is_some()) {
+            launchers = crate::desktop::candidates(&p, outputs.values().flatten());
+            desktop_choice::prepare(
+                &mut p.shortcuts,
+                previous.as_ref(),
+                &launchers,
+                opts.defer_desktop,
+            );
         }
     }
 
@@ -834,19 +810,6 @@ fn run_inner(
                 }
             }
         }
-        if !repair {
-            changed.remove(&dir.join(RECEIPT))?;
-        }
-    }
-    if !refreshed.is_empty()
-        || (repair && previous.as_ref().and_then(|r| r.language.as_ref()) != Some(&lang))
-    {
-        let receipt = previous.as_mut().context("missing receipt")?;
-        receipt.language = Some(lang.clone());
-        receipt.files.extend(refreshed);
-        save_receipt(&stage.path().join(RECEIPT), receipt, bundle.legacy)?;
-        changed.remove(&dir.join(RECEIPT))?;
-        changed.add(&stage.path().join(RECEIPT), &dir.join(RECEIPT))?;
     }
     if !uninstall && !repair {
         for name in files.keys() {
@@ -862,7 +825,6 @@ fn run_inner(
             changed.add(&stage.path().join(name), &target)?;
             installed_files += 1;
         }
-        changed.add(&stage.path().join(RECEIPT), &dir.join(RECEIPT))?;
     }
     if repair
         && opts.defer_desktop
@@ -870,26 +832,22 @@ fn run_inner(
     {
         launchers = crate::desktop::candidates(&p, old.outputs.values().flatten());
     }
-    let offer = if opts.defer_desktop && !launchers.is_empty() {
-        Some(desktop_choice::offer(&dir, &launchers, preference)?)
-    } else {
-        None
-    };
-    let restart = if !closed_pids.is_empty()
-        && let Some(name) = restart_name
-    {
-        let installed = if repair {
-            &previous.as_ref().context("missing receipt")?.files
-        } else {
-            &files
-        };
-        autoupdate::Restart::offer(&dir, &name, installed)
-    } else {
-        None
-    };
     report(94, localization::text(&p, &lang, "applyingSettings"))?;
+    let mut repair_project;
     let current = if repair {
-        &previous.as_ref().context("missing receipt")?.project
+        let old = previous.as_ref().context("missing receipt")?;
+        // Supply external defaults only on the desired side of a repair.
+        // They are never evidence of ownership, even on uninstall.
+        if old.external_registry.is_empty() {
+            &old.project
+        } else {
+            repair_project = old.project.clone();
+            repair_project
+                .registry
+                .extend_from_slice(&old.external_registry);
+            repair_project.validate_receipt()?;
+            &repair_project
+        }
     } else {
         &p
     };
@@ -916,7 +874,92 @@ fn run_inner(
         (!uninstall).then_some(current),
         &maintenance,
         op,
+    )
+    .map_err(
+        |err| match err.downcast::<integration::RegistryCollision>() {
+            Ok(conflict) => anyhow::anyhow!(
+                "{} {}",
+                localization::text(&p, &lang, "registryCollision"),
+                conflict.0
+            ),
+            Err(err) => err,
+        },
     )?;
+    // The same read that decided whether to write determines ownership.
+    // Finalize the receipt inside the transaction, before hashing it for
+    // Finish choices or handing registration to Windows Installer.
+    let mut next_receipt;
+    let pending = if uninstall {
+        changed.remove(&dir.join(RECEIPT))?;
+        None
+    } else if repair {
+        let old = previous.as_mut().context("missing receipt")?;
+        if !refreshed.is_empty()
+            || old.language.as_ref() != Some(&lang)
+            || old.external_registry.iter().any(|r| !system.is_external(r))
+        {
+            old.language = Some(lang.clone());
+            old.files.extend(refreshed);
+            old.project.registry.append(&mut old.external_registry);
+            Some(old)
+        } else {
+            None
+        }
+    } else {
+        let retained_settings = settings::retained(previous.as_ref(), &p, &files);
+        next_receipt = Receipt {
+            project: p.clone(),
+            external_registry: Vec::new(),
+            language: Some(lang.clone()),
+            source_license_sha256: autoupdate::source_license(&bundle.source.project),
+            desktop_shortcut: preference,
+            startup: startup.clone(),
+            managed,
+            modules: ids.clone(),
+            certificate: cert,
+            package: hash.clone(),
+            files: files.clone(),
+            outputs,
+            retained_settings,
+            legacy_protection: None,
+            settings_version: if matches!(op, Operation::Reinstall | Operation::Rollback) {
+                settings_version.cloned()
+            } else {
+                Some(p.app.version.clone())
+            },
+            variables,
+        };
+        Some(&mut next_receipt)
+    };
+    if let Some(receipt) = pending {
+        receipt.external_registry = receipt
+            .project
+            .registry
+            .extract_if(.., |entry| system.is_external(entry))
+            .collect();
+        save_receipt(&stage.path().join(RECEIPT), receipt, bundle.legacy)?;
+        if op != Operation::Install {
+            changed.remove(&dir.join(RECEIPT))?;
+        }
+        changed.add(&stage.path().join(RECEIPT), &dir.join(RECEIPT))?;
+    }
+    let offer = if opts.defer_desktop && !launchers.is_empty() {
+        Some(desktop_choice::offer(&dir, &launchers, preference)?)
+    } else {
+        None
+    };
+    let restart = if !closed_pids.is_empty()
+        && let Some(name) = restart_name
+    {
+        let installed = if repair {
+            &previous.as_ref().context("missing receipt")?.files
+        } else {
+            &files
+        };
+        autoupdate::Restart::offer(&dir, &name, installed)
+    } else {
+        None
+    };
     let before = previous
         .as_ref()
         .and_then(|r| r.startup.as_ref())

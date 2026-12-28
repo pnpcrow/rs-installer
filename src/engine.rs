@@ -20,6 +20,7 @@ mod startup;
 pub(crate) use autoupdate::{check_image, launch_installed};
 #[cfg(windows)]
 pub use desktop_choice::finish_wizard;
+pub(crate) use maintenance::check_path;
 #[cfg(windows)]
 pub(crate) use maintenance::fixed_directory;
 pub use maintenance::{Detection, Operation, detect_exe, detection, directory, select_operation};
@@ -73,6 +74,11 @@ pub struct Options {
     /// Acknowledge that rollback keeps migrated settings, which older apps may not read
     #[arg(long)]
     pub accept_rollback: bool,
+    /// Allow only the signed migration rule for the detected predecessor
+    #[arg(long)]
+    pub accept_migration: bool,
+    #[arg(skip)]
+    pub migration_preview: Option<crate::migration::Found>,
 }
 
 fn parse_variable(value: &str) -> std::result::Result<(String, String), String> {
@@ -196,6 +202,7 @@ fn save_receipt(path: &Path, r: &Receipt, legacy: bool) -> Result<()> {
     let mut out = serde_json::to_value(r)?;
     let fields = out["project"].as_object_mut().context("invalid receipt")?;
     fields.remove("autoupdate");
+    fields.remove("migrations");
     fields.remove("localization");
     fields.remove("icon");
     // Download trust always comes from the signed package. Keep receipts
@@ -295,7 +302,11 @@ pub fn language(p: &Project, opts: &Options, detected: &Detection) -> Result<Str
 }
 
 pub(crate) fn translate_warning(p: &Project, tag: &str, detected: &mut Detection) {
-    if detected.warning.is_some() {
+    if let Some(found) = &detected.migration {
+        if found.rule.strategy != crate::migration::Strategy::Cleanup {
+            detected.warning = Some(localization::text(p, tag, "migrationWarning").to_owned());
+        }
+    } else if detected.warning.is_some() {
         detected.warning = Some(format!(
             "{} {}",
             localization::text(p, tag, "rollbackTitle"),
@@ -342,7 +353,7 @@ pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
     };
     Ok(
         json!({"app":p.app,"directory":dir,"detection":detected,"action":action,"language":lang,
-        "requires_rollback_consent":action == Operation::Rollback, "settings":p.settings,
+        "requires_rollback_consent":action == Operation::Rollback, "requires_migration_consent":action == Operation::Migrate, "settings":p.settings,
         "package_format":p.package_format,"scope":p.scope,"services":p.services,"drivers":p.drivers,
         "requires_admin":p.scope==model::Scope::Machine,
         "runs_script":!native && (action!=Operation::Repair || detected.missing_files!=Some(0)),
@@ -536,6 +547,7 @@ fn run_inner(
     let mut p = localization::localized(original, &lang);
 
     let op = select_operation(op, &opts, &detected)?;
+    let migration = detected.migration.as_ref();
     let managed = register.is_some();
     if managed {
         // Only Windows Installer should own an uninstall entry. Repair keeps
@@ -618,6 +630,10 @@ fn run_inner(
         "arch":env::consts::ARCH,"upgrading":op==Operation::Update,"operation":op,"autoupdate":opts.autoupdate,
         "previousVersion":detected.installed_version,"settingsVersion":settings_version,
         "repairing":op==Operation::Repair,"variables":variables,"language":lang});
+    if let Some(found) = migration {
+        ctx["migration"] = json!({"key":found.rule.key,"strategy":found.rule.strategy,
+            "displayName":found.rule.display_name,"publisher":found.rule.publisher});
+    }
     let mut files = BTreeMap::new();
     let mut outputs = BTreeMap::new();
     let mut migrated = BTreeMap::new();
@@ -710,10 +726,9 @@ fn run_inner(
         }
     }
     if let Some(hooks) = &mut hooks {
-        if op == Operation::Update {
-            let old = previous.as_ref().context("missing previous version")?;
+        if matches!(op, Operation::Update | Operation::Migrate) {
             migrated = settings::Migration {
-                old,
+                old: previous.as_ref(),
                 directory: &dir,
                 stage: stage.path(),
                 files: &files,
@@ -744,6 +759,22 @@ fn run_inner(
         .map(autoupdate::Closed::verify)
         .transpose()?
         .unwrap_or_default();
+    if let Some(found) = migration {
+        // Download, build, consent and settings transformation must all finish
+        // before the old installation is touched.
+        report(89, localization::text(&p, &lang, "migrating"))?;
+        found.apply(&p, &mut changed)?;
+        for name in files.keys() {
+            if let Some(hash) = migrated.get(&settings::key(name)) {
+                let path = under(&dir, name)?;
+                if !hash.is_empty() {
+                    changed.remove_verified(&path, hash)?;
+                } else {
+                    ensure!(!path.try_exists()?, "Settings collision: {name}");
+                }
+            }
+        }
+    }
     if let Some(old) = &previous {
         for (name, old_hash) in &old.files {
             let path = under(&dir, name)?;
@@ -938,7 +969,7 @@ fn run_inner(
             .extract_if(.., |entry| system.is_external(entry))
             .collect();
         save_receipt(&stage.path().join(RECEIPT), receipt, bundle.legacy)?;
-        if op != Operation::Install {
+        if previous.is_some() {
             changed.remove(&dir.join(RECEIPT))?;
         }
         changed.add(&stage.path().join(RECEIPT), &dir.join(RECEIPT))?;
@@ -980,6 +1011,10 @@ fn run_inner(
         None
     };
     report(99, localization::text(&p, &lang, "savingChanges"))?;
+    let retired = migration
+        .filter(|m| m.rule.strategy == crate::migration::Strategy::Cleanup)
+        .map(crate::migration::Retired::retire)
+        .transpose()?;
     let registration = if let Some(commit) = register {
         let resolved = Options {
             language: Some(lang.clone()),
@@ -993,6 +1028,9 @@ fn run_inner(
         None
     };
     system.commit();
+    if let Some(registration) = retired {
+        registration.commit();
+    }
     startup_changes.commit();
     changed.commit();
     if let Some((c, _temp)) = maintenance_changes {
@@ -1032,6 +1070,9 @@ fn run_inner(
         "warning":detected.warning,"uninstalled":uninstall, "autoupdate":auto});
     if let Some(msi) = registration {
         result["msi"] = msi;
+    }
+    if let Some(found) = migration {
+        result["migration"] = json!(found);
     }
     if let Some(offer) = offer {
         result["desktop_shortcut"] = offer;

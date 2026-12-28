@@ -103,6 +103,8 @@ pub fn run(
         let mut registration = inherited.clone();
         registration.silent = true;
         registration.autoupdate = false;
+        registration.accept_migration = false;
+        registration.migration_preview = None;
         // The engine has already enforced consent, including unchanged
         // agreements carried forward during an unattended update.
         registration.accept_license = true;

@@ -107,6 +107,9 @@ pub struct Project {
     pub shortcuts: Vec<Shortcut>,
     #[serde(default)]
     pub registry: Vec<Registry>,
+    /// Explicit, verified predecessors eligible for a one-time migration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migrations: Vec<crate::migration::Rule>,
     #[serde(default = "yes")]
     pub register_uninstaller: bool,
     #[serde(default)]
@@ -138,7 +141,7 @@ impl Startup {
     }
 }
 
-fn valid_arguments(args: &[String]) -> bool {
+pub(crate) fn valid_arguments(args: &[String]) -> bool {
     args.iter().all(|a| !a.contains('\0'))
         && args
             .iter()
@@ -472,6 +475,7 @@ impl Project {
                 "duplicate settings path: {name}"
             );
         }
+        crate::migration::validate(self)?;
         let auto = &self.autoupdate;
         if !auto.executable.is_empty() {
             let exe = relative(&auto.executable, false)?

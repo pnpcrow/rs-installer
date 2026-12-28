@@ -149,6 +149,7 @@ impl SourceProject {
         let p = &self.project;
         p.scope == Scope::User
             && (p.package_format == PackageFormat::Exe
+                || !p.migrations.is_empty()
                 || (!p.msi_ignore_script && !self.script.trim().is_empty())
                 || p.modules
                     .iter()

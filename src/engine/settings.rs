@@ -1,4 +1,4 @@
-//! Settings are seed files. Only an update migration may replace an existing seed.
+//! Settings are seed files. Only an explicit settings migration may replace one.
 use super::*;
 use std::{collections::BTreeSet, io::Read};
 
@@ -47,7 +47,7 @@ pub(super) fn inherit(p: &mut Project, old: &Project) {
 }
 
 pub(super) struct Migration<'a> {
-    pub old: &'a Receipt,
+    pub old: Option<&'a Receipt>,
     pub directory: &'a Path,
     pub stage: &'a Path,
     pub files: &'a BTreeMap<String, String>,
@@ -68,13 +68,17 @@ impl Migration<'_> {
         let mut current = serde_json::Map::new();
         let mut originals = BTreeMap::new();
         let mut remaining = 4 * 1024 * 1024u64;
-        let owned: BTreeMap<_, _> = self
-            .old
-            .files
-            .keys()
-            .chain(&self.old.retained_settings)
-            .map(|s| (key(s), s))
-            .collect();
+        let owned: BTreeMap<_, _> = match self.old {
+            Some(old) => old
+                .files
+                .keys()
+                .chain(&old.retained_settings)
+                .map(|s| (key(s), s))
+                .collect(),
+            // A verified predecessor has no RS Installer receipt. Limit access to
+            // the settings listed by the signed project and approved in the wizard.
+            None => p.settings.files.iter().map(|s| (key(s), s)).collect(),
+        };
         // Only expose managed, explicitly named text files to the signed update.
         // Never send their contents to plan, the receipt, or the progress stream.
         for name in &p.settings.files {

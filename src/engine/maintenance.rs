@@ -3,6 +3,7 @@ use super::*;
 #[serde(rename_all = "lowercase")]
 pub enum Operation {
     Install,
+    Migrate,
     Update,
     Repair,
     Reinstall,
@@ -14,6 +15,8 @@ pub enum Operation {
 #[derive(Debug, Serialize)]
 pub struct Detection {
     pub installed_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration: Option<crate::migration::Found>,
     #[serde(skip)]
     pub previous_language: Option<String>,
     pub action: Operation,
@@ -63,6 +66,7 @@ pub fn detection(
     });
     Ok(Detection {
         installed_version,
+        migration: None,
         previous_language: None,
         action,
         choices,
@@ -110,6 +114,16 @@ pub fn select_operation(
             detected.choices
         );
     }
+    ensure!(
+        opts.accept_migration == (action == Migrate),
+        "Migration requires a detected predecessor and explicit consent (--accept-migration)"
+    );
+    if action == Migrate && opts.defer_desktop {
+        ensure!(
+            opts.migration_preview.is_some() && opts.migration_preview == detected.migration,
+            "The previous installation changed. Please reopen the installer."
+        );
+    }
     if action == Rollback {
         ensure!(
             opts.mode == Some(Rollback) && opts.accept_rollback,
@@ -155,6 +169,11 @@ pub fn directory(p: &Project, requested: Option<&Path>) -> Result<PathBuf> {
     };
     let path = if let Some(dir) = registered {
         fixed_directory(&dir, requested)?
+    } else if p.package_format == model::PackageFormat::Exe
+        && !p.migrations.is_empty()
+        && let Some(dir) = crate::migration::discover(p, requested)?
+    {
+        fixed_directory(&dir, requested)?
     } else if p.scope == model::Scope::Machine {
         let dir = p.directory()?;
         fixed_directory(&dir, requested)
@@ -170,7 +189,7 @@ pub fn directory(p: &Project, requested: Option<&Path>) -> Result<PathBuf> {
     Ok(path.components().collect())
 }
 
-pub(super) fn check_path(dir: &Path) -> Result<()> {
+pub(crate) fn check_path(dir: &Path) -> Result<()> {
     ensure!(
         dir.is_absolute() && dir.file_name().is_some(),
         "설치 위치는 전용 하위 폴더여야 합니다."
@@ -243,7 +262,17 @@ pub(super) fn inspect(
                 registered.display()
             );
         }
-        detection(p, None, vec![])?
+        let mut state = detection(p, None, vec![])?;
+        if !p.migrations.is_empty()
+            && let Some(found) = crate::migration::find(p)?
+        {
+            fixed_directory(&found.directory, Some(dir))?;
+            state.action = Operation::Migrate;
+            state.choices = vec![Operation::Migrate];
+            state.installed_version = Some(found.version.clone());
+            state.migration = Some(found);
+        }
+        state
     };
     Ok((detected, old))
 }

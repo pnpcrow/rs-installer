@@ -17,7 +17,7 @@ const html = read('index.html').replace('<!--STYLE-->',()=>read('studio.css'))
 
 // Set RSI_TEST_CLI to a built rsi.exe for a native serialization check. No
 // packages are built or installed, and the fixture contains no signing keys.
-function checkAutoUpdateCLI(saved) {
+function checkAutoUpdateCLI(saved,rule) {
   const cli=process.env.RSI_TEST_CLI;
   if(!cli) return;
   const {execFileSync}=require('node:child_process');
@@ -38,7 +38,10 @@ function checkAutoUpdateCLI(saved) {
     const updated=run('apply',JSON.stringify({autoupdate:saved.autoupdate}));
     assert.deepEqual(updated.autoupdate,saved.autoupdate);
     assert.deepEqual(run('get').autoupdate,saved.autoupdate);
-    console.log('Studio to CLI autoupdate and resizable round trips passed');
+    assert.deepEqual(run('apply',JSON.stringify({migrations:[rule]})).migrations,[rule]);
+    assert.deepEqual(run('get').migrations,[rule]);
+    assert.equal(run('apply','{"migrations":null}').migrations,undefined);
+    console.log('Studio to CLI migration, autoupdate and resizable round trips passed');
   } finally {
     for(const name of ['installer.json','hooks.js','payload/README.txt']) fs.rmSync(join(root,name),{force:true});
     fs.rmdirSync(payload);
@@ -567,6 +570,43 @@ async function run(browser) {
   assert.match(await page.locator('.editor .heading small').textContent(),/EXE \+ MSI 빌드에서 제외/);
   assert.equal(await code.inputValue(),script.replace(/\r\n?/g,'\n'));
 
+  // Migration is opt-in and the PC lookup never runs during a preview.
+  const oldRule={key:'MyApp_is1',display_name:'My App',publisher:'My Studio',version:'2025 R2',
+    strategy:'cleanup',executable:'bin/MyApp.exe',sha256:'ab'.repeat(32),files:['bin/MyApp.exe'],args:[]};
+  await init('studio');
+  await click('tab:project');
+  await click('section:migrations');
+  await click('insert:migrations');
+  await bind('migrations.0.key').fill(oldRule.key);
+  await bind('migrations.0.executable').fill(oldRule.executable);
+  await bind('migrations.0.files').fill('bin/MyApp.exe\nobsolete.dll');
+  await click('inspect-legacy:0');
+  assert.deepEqual(await last(),{action:'inspect-legacy',key:oldRule.key,strategy:'cleanup',executable:oldRule.executable});
+  await receive({type:'result',action:'inspect-legacy',ok:true,data:{rule:oldRule,directory:'C:\\Programs\\My App'}});
+  assert.equal(await bind('migrations.0.sha256').inputValue(),oldRule.sha256);
+  assert.equal(await bind('migrations.0.files').inputValue(),'bin/MyApp.exe\nobsolete.dll');
+  if(await page.locator('.log-panel').isVisible()) await closeLog();
+  await click('section:migrations');
+  await screenshot('migration-settings');
+  await click('save');
+  const savedRule=(await last()).project.migrations[0];
+  assert.equal(savedRule.directory,undefined);
+  await receive({type:'result',action:'save',ok:true});
+  await click('preview-migration:0');
+  assert.match(await page.locator('.detected').innerText(),/C:\\Programs/);
+  assert.equal(await btn('next').isDisabled(),true);
+  assert.match(await page.locator('.migration-method').innerText(),/obsolete.dll/);
+  await page.keyboard.press('Escape');
+  await click('tab:project');
+  await bind('migrations.0.strategy').selectOption('uninstall');
+  assert.equal(await bind('migrations.0.executable').inputValue(),'');
+  assert.equal(await bind('migrations.0.sha256').inputValue(),'');
+  await bind('migrations.0.args').fill('/SILENT\n/NORESTART');
+  await bind('migrations.0.strategy').selectOption('msi');
+  assert.equal(await bind('migrations.0.args').count(),0);
+  await click('delete:migrations:0');
+  assert.equal(await bind('migrations.0.key').count(),0);
+
   // Old projects have no packaging keys. Scope is independent of the output format.
   const legacy=structuredClone(project);
   legacy.theme=structuredClone(catalog[1].theme);
@@ -726,7 +766,7 @@ async function run(browser) {
   await click('save');
   const savedAuto=(await last()).project;
   assert.deepEqual(savedAuto.autoupdate,settings);
-  checkAutoUpdateCLI(savedAuto);
+  checkAutoUpdateCLI(savedAuto,savedRule);
   await receive({type:'result',action:'save',ok:true});
   await init('studio',{project:savedAuto,root:'C:\\Projects\\Notes'});
   await click('tab:project');
@@ -1222,6 +1262,30 @@ async function run(browser) {
   assert.equal((await last()).mode,'rollback');
   assert.equal((await last()).accept_rollback,true);
   assert.equal((await last()).directory,initialPath);
+
+  const transition=structuredClone(compact);
+  transition.settings.files=['prefs.ini'];
+  const migrate={...fresh,action:'migrate',choices:['migrate'],installed_version:oldRule.version,
+    migration:{rule:{...oldRule,files:['bin/MyApp.exe','obsolete.dll']}}};
+  await init('wizard',{project:transition,detection:migrate});
+  await screenshot('migration-wizard');
+  assert.equal(await btn('next').isDisabled(),true);
+  assert.equal(await btn('agree-migration').isChecked(),false);
+  assert.match(await page.locator('.migration-method').innerText(),/prefs.ini/);
+  await click('agree-migration');
+  await click('next');
+  await assertLockedFolder();
+  await click('next');
+  assert.equal((await last()).mode,'migrate');
+  assert.equal((await last()).accept_migration,true);
+  for(const strategy of ['uninstall','msi']) {
+    const rule={...oldRule,strategy,executable:'unins000.exe',files:[],args:['/SILENT','<em>']};
+    await init('wizard',{project:transition,detection:{...migrate,installed_version:'',migration:{rule}}});
+    assert.equal(await btn('next').isDisabled(),true);
+    assert.match(await page.locator('.rollback-warning').innerText(),/되돌릴 수 없/);
+    assert.equal(await page.locator('.migration-method em').count(),0);
+    if(strategy==='uninstall') await screenshot('migration-uninstall');
+  }
 
   // A custom install path is visible on both pages, including narrow posters.
   const studioDirectory='D:\\Apps\\RS Installer Studio';

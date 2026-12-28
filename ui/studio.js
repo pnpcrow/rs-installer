@@ -222,33 +222,55 @@ function languageDropdown() {
     ${icon('down',13)}
   </label>`;
 }
+const hasInstallation=data=>!!(data?.installed_version || data?.migration);
 function setDetection(data) {
-  wiz.detection=data?.installed_version ? data : null;
+  wiz.detection=hasInstallation(data) ? data : null;
   const mode=wiz.detection?.choices.includes(host.requested_mode)?host.requested_mode:wiz.detection?.action;
   chooseMode(mode || 'install');
 }
 function chooseMode(mode) {
   wiz.mode=mode;
-  wiz.acceptLicense=wiz.acceptRollback=wiz.allowBuild=false;
+  wiz.acceptLicense=wiz.acceptRollback=wiz.acceptMigration=wiz.allowBuild=false;
   wiz.licenseRead=false;
   wiz.licenseDirectory=null;
   // Rebuild the runtime sequence on each choice, leaving authored steps intact.
   // Restoring missing files does not introduce new license terms.
   const steps=mode==='repair'?wiz.project.steps.filter(s=>s.kind!=='license'):wiz.project.steps;
-  wiz.steps=wiz.detection ? [{kind:'maintenance',title:t('maintenance')},...steps] : steps;
+  wiz.steps=wiz.detection ? [{kind:'maintenance',title:t(mode==='migrate'?'migrationTitle':'maintenance')},...steps] : steps;
   const installed=wiz.detection?.modules;
   const ids=mode==='repair' ? installed : host.requested_modules ?? host.modules ?? installed;
   wiz.selection=new Set(project.modules.filter(m=>m.required || (ids ? ids.includes(m.id) : m.selected)).map(m=>m.id));
 }
 function operationLabel(detection=wiz.detection, mode=wiz.mode) {
-  return `${t(mode)} · ${detection.installed_version} → ${project.app.version}`;
+  return `${t(mode)} · ${detection.installed_version||'—'} → ${project.app.version}`;
 }
 function rollbackNotice() {
   return `<div class="rollback-warning" role="alert">${icon('alert',21)}
     <div><strong>${th('rollbackTitle')}</strong><div>${th('rollbackWarning')}</div></div>
   </div>`;
 }
+function migrationNotice() {
+  const {rule}=wiz.detection.migration;
+  const cleanup=rule.strategy==='cleanup';
+  const lists=(label,files)=>files?.length?`<details class="migration-list" ${files.length<=3?'open':''}>
+    <summary>${th(label)} (${files.length})</summary>
+    ${files.map(f=>`<code>${h(f)}</code>`).join('')}</details>`:'';
+  const method={cleanup:'migrationCleanup',uninstall:'migrationUninstall',msi:'migrationMsi'}[rule.strategy];
+  return `<div class="migration-info">
+    <strong>${h(rule.display_name)} · ${h(rule.publisher)}</strong>
+    <div>${h(wiz.detection.installed_version||'—')} → ${h(project.app.version)}</div>
+    <div class="detected"><span>${icon('lock',14)}${h(wiz.directory)}</span></div>
+  </div>
+  <div class="migration-method">${th(method)}
+    <code>${h(rule.key)}</code>
+    ${rule.strategy==='uninstall'?`<code>${h([rule.executable,...rule.args.map(a=>JSON.stringify(a))].join(' '))}</code>`:''}
+    ${lists('migrationFiles',rule.files)}${lists('migrationSettings',project.settings?.files)}
+  </div>
+  ${cleanup?'':`<div class="rollback-warning" role="alert">${icon('alert',21)}${th('migrationWarning')}</div>`}
+  ${check('agree-migration',th('acceptMigration'),wiz.acceptMigration)}`;
+}
 function maintenance() {
+  if(wiz.mode==='migrate') return migrationNotice();
   const {choices,installed_version}=wiz.detection;
   return `<div class="detected">
     <b>${th('installed')} ${h(installed_version)}</b>${icon('arrow')}<b>${th('packageVersion')} ${h(project.app.version)}</b>
@@ -463,6 +485,7 @@ function wizard(index) {
     : step.next || t(finish?'done':committing?'setup':last?'close':'next');
   const disabled = wiz.finishing || (step.kind==='license' && !wiz.acceptLicense)
     || (step.kind==='maintenance' && wiz.mode==='rollback' && !wiz.acceptRollback)
+    || (step.kind==='maintenance' && wiz.mode==='migrate' && !wiz.acceptMigration)
     || (step.kind==='components' && !selection().length) || (step.kind==='directory' && !wiz.directory.trim())
     || (step.kind==='review' && !wiz.allowBuild && needsBuildConsent());
   const label = t(step.kind);
@@ -583,7 +606,7 @@ function showDetection() {
   const {directory,result,error,locking=false}=wiz.probe;
   const status=$('#detection');
   status.innerHTML=error?`<div class="wizard-error" role="alert">${h(error)}</div>`+button('detect','refresh',t('retry'))
-    : !directory.trim()?'': !result?th('checking'): result.installed_version?h(operationLabel(result,result.action)):th('fresh');
+    : !directory.trim()?'': !result?th('checking'): hasInstallation(result)?h(operationLabel(result,result.action)):th('fresh');
   $('[data-action=next]').disabled=!result;
   $('#location').readOnly=locking;
   $('[data-action=browse]').disabled=locking;
@@ -606,7 +629,7 @@ function applyDirectory() {
   const result=wiz.probe.result;
   // A typed path can transiently match an installation. Only confirm the
   // destination with the host once the user advances past the folder page.
-  if(result.installed_version) {
+  if(hasInstallation(result)) {
     wiz.probe={directory:result.directory,locking:true};
     showDetection();
     send('lock-directory',{directory:result.directory});
@@ -619,7 +642,7 @@ function applyDirectory() {
 }
 function lockedDirectory(data) {
   if(!wiz.probe?.locking) return;
-  if(!data.ok || !data.data?.installed_version || !data.data.directory) {
+  if(!data.ok || !hasInstallation(data.data) || !data.data.directory) {
     wiz.probe={directory:wiz.probe.directory,error:data.message||t('detectError')};
     return showDetection();
   }
@@ -644,6 +667,7 @@ function termsChanged() {
 function startInstall() {
   if (wiz.running || wiz.probe) return;
   if (wiz.mode==='rollback'&&!wiz.acceptRollback) return goTo(0);
+  if (wiz.mode==='migrate'&&!wiz.acceptMigration) return goTo(0);
   if (!selection().length) return notice(t('noModules'));
   if (termsChanged()) return;
   if (wiz.steps.some(s=>s.kind==='license')&&(!wiz.licenseRead||!wiz.acceptLicense)) return notice(t('noLicense'));
@@ -673,7 +697,8 @@ function startInstall() {
   } else {
     send('install',{directory:wiz.directory, modules:[...selectedIds()],
       language:wiz.multilingual||host.language_explicit?language():undefined,
-      acceptLicense:wiz.acceptLicense,allowBuild:wiz.allowBuild,mode:wiz.mode,accept_rollback:wiz.acceptRollback});
+      acceptLicense:wiz.acceptLicense,allowBuild:wiz.allowBuild,mode:wiz.mode,accept_rollback:wiz.acceptRollback,
+      ...(wiz.mode==='migrate'?{accept_migration:wiz.acceptMigration}:{})});
   }
 }
 function finishInstall(result) {
@@ -718,6 +743,10 @@ function wizardAction(key, arg, el) {
       refreshWizard();
       $('input[name=mode]:checked').focus({preventScroll:true});
       break;
+    case 'agree-migration':
+      wiz.acceptMigration=el.checked;
+      $('[data-action=next]').disabled=!wiz.acceptMigration;
+      break;
     case 'agree-rollback':
       wiz.acceptRollback=el.checked;
       $('[data-action=next]').disabled=!wiz.acceptRollback;
@@ -758,6 +787,7 @@ function wizardAction(key, arg, el) {
     case 'browse': if (!preview && canEditDirectory()) send('browse'); break;
     case 'detect': if(wiz.probe) probeDirectory(wiz.probe.directory,true); break;
     case 'next': {
+      if(wiz.mode==='migrate'&&!wiz.acceptMigration) return;
       if(wiz.steps[wiz.step].kind==='license' && (!wiz.licenseRead||!wiz.acceptLicense)) return;
       if(wiz.probe && (!wiz.probe.result || applyDirectory())) return;
       if(termsChanged()) return;
@@ -1026,15 +1056,15 @@ function autoUpdateConfigured() {
 }
 const projectSections={
   package:'패키지 형식', 'app-settings':'제품 정보', system:'Windows 설정', settings:'설정 유지',
-  autoupdate:'자동 업데이트', services:'시스템 서비스', drivers:'PnP 드라이버'
+  migrations:'이전 설치 전환', autoupdate:'자동 업데이트', services:'시스템 서비스', drivers:'PnP 드라이버'
 };
 function projectNav() {
-  const icons={package:'modules','app-settings':'welcome',system:'project',settings:'refresh',autoupdate:'install',services:'services',drivers:'drivers'};
+  const icons={package:'modules','app-settings':'welcome',system:'project',settings:'refresh',migrations:'arrow',autoupdate:'install',services:'services',drivers:'drivers'};
   return `<nav class="navigator project-nav">
     <div class="heading"><strong>프로젝트 설정</strong></div>
     <div class="nav-list">${Object.entries(projectSections).map(([id,label])=>
       `<button data-action="section:${id}" class="nav-item${id==='package'?' selected':''}">${icon(icons[id],17)}${label}
-      ${['drivers','services'].includes(id)?`<span class="spacer"></span><span class="number">${project[id]?.length||0}</span>`:''}</button>`).join('')}
+      ${['migrations','drivers','services'].includes(id)?`<span class="spacer"></span><span class="number">${project[id]?.length||0}</span>`:''}</button>`).join('')}
     </div>
   </nav>`;
 }
@@ -1061,6 +1091,7 @@ function packageIssues() {
   if(!isMachine() && (project.services?.length||project.drivers?.length)) issues.push('서비스와 드라이버를 사용하려면 모든 사용자 범위를 선택하세요.');
   if(isMachine() && project.modules.some(m=>m.kind!=='local')) issues.push('원격 다운로드와 소스 빌드는 현재 사용자 범위에서만 실행됩니다. 설치 범위를 변경하거나 모듈을 로컬 파일로 바꾸세요.');
   if(isMachine() && autoUpdateConfigured()) issues.push('앱 자동 업데이트가 설정되어 있습니다. 현재 사용자 범위로 변경하거나 자동 업데이트 설정을 초기화하세요.');
+  if(isMachine() && project.migrations?.length) issues.push('이전 설치 전환은 현재 사용자 범위에서만 사용할 수 있습니다.');
   return issues;
 }
 function packageOptions() {
@@ -1140,6 +1171,35 @@ function maintenanceSettings() {
       '업데이트 시 설정을 변환하려면 스크립트에 migrateSettings(ctx)를 추가하세요. 이전 버전으로 롤백해도 변환 전의 설정은 복원되지 않습니다.'}</small>
   </section>`;
 }
+function migrationSettings() {
+  const methods={cleanup:'지정 파일만 정리',uninstall:'기존 제거 프로그램 실행',msi:'기존 MSI 제품 제거'};
+  return `<section id="migrations">
+    <div class="row">${icon('arrow',20)}<h2>${projectSections.migrations}</h2><div class="spacer"></div>
+      ${button('insert:migrations','plus','규칙 추가','전환 규칙 추가','outline',isMachine())}</div>
+    ${isMachine()?info('현재 사용자 범위로 변경하면 전환 규칙을 설정할 수 있습니다.'):
+      '<small>다른 설치 도구로 설치한 앱을 찾아 사용자 동의 후 같은 폴더에 설치합니다. 유지할 설정 파일은 위의 ‘설정 유지’에서 지정하세요.</small>'}
+    ${(project.migrations||[]).map((r,i)=>{
+      const path=`migrations.${i}.`, cleanup=r.strategy==='cleanup', msi=r.strategy==='msi';
+      return `<div class="system-record">
+        <div class="row"><b>전환 규칙 ${i+1}</b><div class="spacer"></div>
+          ${button('preview-migration:'+i,'play','미리 보기','전환 안내 미리 보기','outline')}
+          ${button('delete:migrations:'+i,'trash','삭제','규칙 삭제','danger')}</div>
+        <div class="cols">${field(path+'strategy','전환 방식','select','',methods)}
+          ${field(path+'key',msi?'MSI ProductCode':'HKCU Uninstall 하위 키 이름','text',msi?'{GUID}':'MyApp_is1')}</div>
+        <div class="row"><small>${cleanup?'기존 앱의 실행 파일 경로를 먼저 입력하세요.':'현재 PC에서 제품 정보와 제거 대상을 확인합니다.'}</small><div class="spacer"></div>
+          ${button('inspect-legacy:'+i,'refresh','설치 정보 읽기','현재 PC에서 확인','outline',isMachine())}</div>
+        <div class="cols">${field(path+'display_name','기존 제품명')}${field(path+'publisher','기존 게시자')}</div>
+        ${field(path+'version','기존 버전','text','비워 두면 모든 버전과 대조')}
+        ${msi?'':field(path+'executable',cleanup?'기존 앱 실행 파일':'등록된 제거 프로그램','text',cleanup?'bin/MyApp.exe':'unins000.exe')
+          +field(path+'sha256','실행 파일 SHA-256','text','신뢰할 수 있는 기존 설치에서 읽은 값')}
+        ${cleanup?field(path+'files','교체하거나 지울 파일 · 한 줄에 한 경로','paths','bin/MyApp.exe\nlegacy.dll\nunins000.exe')
+          +info('지정한 파일과 기존 앱 등록만 정리합니다. 새 파일과 경로가 겹치는 기존 파일도 포함하세요. 폴더와 와일드카드는 사용할 수 없습니다.'):
+          (msi?'':field(path+'args','제거 인수 · 한 줄에 한 인수','args','/SILENT\n/NORESTART'))
+          +info('기존 제거 프로그램이 삭제한 앱과 데이터는 자동 복원할 수 없습니다. 설정 보존 여부와 종료 코드를 배포 전에 확인하세요.',true)}
+      </div>`;
+    }).join('')}
+  </section>`;
+}
 function restartHint() {
   const shortcuts=project.shortcuts.filter(s=>/\.exe$/i.test(s.path));
   const target=shortcuts.find(s=>s.location==='start_menu')??shortcuts[0];
@@ -1201,7 +1261,7 @@ function machineSettings(path,title,help,row) {
 }
 function projectEditor() {
   return `${projectNav()}<div class="sheet project-sheet"><div class="form">
-    ${packageOptions()+appSettings()+windowsSettings()+maintenanceSettings()+autoUpdateSettings()}
+    ${packageOptions()+appSettings()+windowsSettings()+maintenanceSettings()+migrationSettings()+autoUpdateSettings()}
     ${machineSettings('services','서비스','필수 로컬 모듈에 포함된 x64 Windows 서비스 실행 파일을 지정하세요. 일반 데스크톱 앱은 서비스로 사용할 수 없습니다.',serviceRow)}
     ${machineSettings('drivers','드라이버','프로젝트 안의 전용 폴더에 INF와 CAT를 함께 넣으세요. 해당 폴더 전체를 배포합니다. 드라이버 저장소 등록은 관리자 권한으로 CLI에서 별도 적용하세요.',driverRow)}
   </div></div>`;
@@ -1895,6 +1955,9 @@ function insertRecord(path) {
   switch(path) {
     case 'registry': records.push({key:'Software\\'+project.app.id,name:'',value:'',preserve:false});break;
     case 'shortcuts': records.push({name:project.app.name,path:'',location:'start_menu'});break;
+    case 'migrations':
+      records.push({key:'',display_name:'',publisher:'',version:'',strategy:'cleanup',executable:'',sha256:'',files:[],args:[]});
+      break;
     case 'services':
       records.push({name:'',display_name:'',description:'',path:'',account:'local_service',start:'manual',start_on_install:false});
       break;
@@ -1907,6 +1970,8 @@ function insertRecord(path) {
 const actionNames={save:'저장',validate:'검증',build:'빌드'};
 let pending='';
 let tlsPicker=null;
+let migrationPicker=null;
+const migrationLocations=new WeakMap();
 function studioAction(key,arg,idx) {
   if(key==='studio-theme') {
     host.studio_theme=host.studio_theme==='mint'?'ferris':'mint';
@@ -1942,10 +2007,25 @@ function studioAction(key,arg,idx) {
     case 'reset-autoupdate':
       project.autoupdate={...autoUpdateDefaults};
       break;
+    case 'inspect-legacy': {
+      if(busy || migrationPicker) return;
+      const rule=project.migrations[arg];
+      if(!rule.key || (rule.strategy==='cleanup'&&!rule.executable))
+        return notice('등록 키와 전환 방식에 필요한 실행 파일 경로를 입력하세요.');
+      migrationPicker={rule,before:JSON.stringify(rule)};
+      return send(key,{key:rule.key,strategy:rule.strategy,executable:rule.executable});
+    }
+    case 'preview-migration':
     case 'preview':
       if(!project.steps.length) return notice('설치 단계를 추가하세요.');
       preview=true;
       resetWizard();
+      if(key==='preview-migration') {
+        const rule=project.migrations[arg];
+        const previous=migrationLocations.get(rule);
+        if(previous?.key===rule.key) wiz.directory=previous.directory;
+        setDetection({installed_version:rule.version,migration:{rule},action:'migrate',choices:['migrate']});
+      }
       return render();
     case 'log':outputOpen=!outputOpen; return renderLog();
     case 'clear':output=[];return renderLog();
@@ -2141,6 +2221,12 @@ document.addEventListener('input',e=>{
     el.value=obj[key];
     return notice('서비스와 드라이버는 모든 사용자 범위에서만 배포할 수 있습니다. 현재 사용자로 변경하려면 먼저 서비스와 드라이버 항목을 삭제하세요.');
   }
+  if(key==='scope' && value==='machine' && project.migrations?.length) {
+    el.value=obj[key];
+    return notice('모든 사용자로 변경하려면 먼저 이전 설치 전환 규칙을 삭제하세요.');
+  }
+  if(key==='strategy' && obj.strategy!==value)
+    Object.assign(obj,{executable:'',sha256:'',files:[],args:[]});
   if(path==='wizard_language' && Object.hasOwn(translations(),value)) {
     el.value=obj[key];
     return notice('이미 번역을 등록한 언어입니다. 해당 번역을 JSON으로 내보내고 삭제한 뒤 기본 언어를 변경하세요.');
@@ -2182,7 +2268,7 @@ document.addEventListener('input',e=>{
     $(`[data-bind="${path}"]`)?.focus({preventScroll:true});
     return;
   }
-  if(['kind','archive','package_format','scope','start'].includes(key)) return render();
+  if(['kind','archive','package_format','scope','start','strategy'].includes(key)) return render();
   if(path==='app.id') {
     $('#package-issues').innerHTML=packageIssues().map(text=>info(text,true)).join('');
   }
@@ -2362,6 +2448,21 @@ window.receive = data => {
     } else if(data.action==='import-eula' && host.mode==='studio') {
       if(!data.ok) return notice(data.message);
       if(data.data) replaceLicense(data.data,true);
+    } else if(data.action==='inspect-legacy' && host.mode==='studio') {
+      const request=migrationPicker;
+      migrationPicker=null;
+      if(!request || preview || tab!=='project' || !project.migrations?.includes(request.rule)
+        || JSON.stringify(request.rule)!==request.before) return;
+      if(!data.ok) return notice(data.message);
+      const {rule}=request;
+      const {files,args,...identity}=data.data.rule;
+      Object.assign(rule,identity);
+      if(!rule.files.length) rule.files=files;
+      migrationLocations.set(rule,{key:rule.key,directory:data.data.directory});
+      remember();
+      resetWizard();
+      render();
+      log('이전 설치 정보 확인 · '+data.data.directory,'',true);
     } else if(data.action==='import-tls' && host.mode==='studio') {
       // A later selection, undo or project reload must not inherit a picker result.
       const request=tlsPicker, module=project.modules[item];

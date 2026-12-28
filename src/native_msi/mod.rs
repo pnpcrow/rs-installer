@@ -11,6 +11,8 @@ pub use bridge::{apply, open, run, unwrap_exe};
 pub use desktop::finish_desktop;
 #[cfg(windows)]
 pub use restart::finish_wizard;
+#[cfg(windows)]
+pub(crate) use runtime::msiexec;
 pub use runtime::run as run_legacy;
 pub use runtime::{Verified, is_msi, read, run_driver};
 pub use state::detect;
@@ -34,6 +36,7 @@ use uuid::Uuid;
 
 const PROJECT_STREAM: &str = "RSI.Project";
 const LOCALIZATION_STREAM: &str = "RSI.Localization";
+const MIGRATIONS_STREAM: &str = "RSI.Migrations";
 const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const LANGUAGE_VALUE: &str = "WizardLanguage";
 const CAB: &str = "payload.cab";
@@ -397,9 +400,16 @@ fn create(
         io::copy(&mut cab, &mut pkg.write_stream(CAB)?)?;
     }
     // Older installers inspect the cached MSI before a downgrade. Their
-    // project parser rejects unknown fields, so keep translations in their
-    // own signed UTF-8 stream, independent of the database code page.
+    // project parser rejects unknown fields, so keep translations and migration
+    // rules in separate signed UTF-8 streams independent of the database code page.
     let mut project = serde_json::to_value(p)?;
+    let migrations = project
+        .as_object_mut()
+        .context("invalid MSI project")?
+        .remove("migrations")
+        .map(|rules| serde_json::to_vec(&rules))
+        .transpose()?
+        .unwrap_or_default();
     let localization = project
         .as_object_mut()
         .context("invalid MSI project")?
@@ -413,10 +423,14 @@ fn create(
         serde_json::to_vec(&localization.context("missing MSI localization")?)?
     };
     ensure!(
-        manifest.len() + translations.len() <= MAX_MANIFEST_BYTES,
+        manifest.len() + translations.len() + migrations.len() <= MAX_MANIFEST_BYTES,
         "oversized MSI manifest"
     );
     pkg.write_stream(PROJECT_STREAM)?.write_all(&manifest)?;
+    if !migrations.is_empty() {
+        pkg.write_stream(MIGRATIONS_STREAM)?
+            .write_all(&migrations)?;
+    }
     if !translations.is_empty() {
         pkg.write_stream(LOCALIZATION_STREAM)?
             .write_all(&translations)?;

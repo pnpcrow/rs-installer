@@ -10,6 +10,7 @@ mod integration;
 mod localization;
 #[cfg(windows)]
 mod locked;
+mod migration;
 mod model;
 mod native_msi;
 mod package;
@@ -79,6 +80,15 @@ enum Action {
     Schema,
     /// List built-in installer theme presets as a JSON array
     Themes,
+    /// Inspect an exact current-user uninstall key or MSI ProductCode without changing it
+    Legacy {
+        key: String,
+        /// Relative main EXE for cleanup. For uninstall, the registered EXE is detected.
+        #[arg(long)]
+        executable: Option<String>,
+        #[arg(long, value_enum, default_value = "uninstall")]
+        strategy: migration::Strategy,
+    },
     /// List, export, import or remove wizard translations (UTF-8 JSON)
     Language {
         root: PathBuf,
@@ -341,6 +351,11 @@ fn dispatch(cli: Cli, exe: &Path, setup: bool, log: &mut Option<fs::File>) -> Re
         }
         Schema => Ok(serde_json::to_value(schemars::schema_for!(Project))?),
         Themes => Ok(serde_json::to_value(project::themes()?)?),
+        Legacy {
+            key,
+            executable,
+            strategy,
+        } => migration::inspect(&key, strategy, executable.as_deref().unwrap_or_default()),
         Language {
             root,
             export,

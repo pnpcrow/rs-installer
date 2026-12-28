@@ -448,6 +448,72 @@ fn signed_user_msi_lifecycle() -> Result<()> {
 static MSI_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
+#[ignore = "migrates a disposable native current-user MSI to a separate product family"]
+fn external_msi_migration() -> Result<()> {
+    let _guard = MSI_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let scratch = tempfile::tempdir()?;
+    let dir = scratch.path().join("previous app");
+    let init = |prefix: &str| -> Result<PathBuf> {
+        let root = scratch.path().join(prefix);
+        let id = format!("{prefix}{}", Uuid::new_v4().simple());
+        invoke(rsi("init", &root).args(["--package-format", "msi", "--id", &id, "--name", &id]))?;
+        fs::write(root.join("payload/prefs.ini"), "default")?;
+        Ok(root)
+    };
+    let legacy = init("MigrationBefore")?;
+    let new = init("MigrationAfter")?;
+    fs::write(legacy.join("payload/obsolete.txt"), "retire")?;
+    let old = Package::build(&legacy)?;
+    invoke(old.command("install").arg("--dir").arg(&dir))?;
+    assert_eq!(product_state(&old.code), INSTALLSTATE_DEFAULT);
+    assert!(!dir.join(".rsi-receipt.json").exists());
+    assert!(dir.join("obsolete.txt").is_file());
+    fs::write(dir.join("prefs.ini"), "user value")?;
+    let info = invoke(rsi("legacy", Path::new(&old.code)).args(["--strategy", "msi"]))?;
+    assert_eq!(info["directory"], json!(dir));
+    let path = new.join("installer.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    manifest["settings"] = json!({"files":["prefs.ini"]});
+    manifest["migrations"] = json!([info["rule"]]);
+    fs::write(path, serde_json::to_vec(&manifest)?)?;
+    let pair = invoke(rsi("build", &new).arg("--both"))?;
+    let replacement = Package::from_result(&new, &pair["msi"])?;
+    let exe = Path::new(pair["exe"]["output"].as_str().context("missing EXE")?);
+    for package in [exe, &replacement.path] {
+        let plan = invoke(&mut rsi("plan", package))?;
+        assert_eq!(plan["action"], "migrate");
+        assert_eq!(plan["requires_migration_consent"], true);
+        assert!(plan["detection"]["warning"].is_string());
+        assert_eq!(plan["directory"], json!(dir));
+        let declined = rsi("install", package).arg("--silent").output()?;
+        assert!(!declined.status.success());
+        assert!(String::from_utf8_lossy(&declined.stderr).contains("--accept-migration"));
+        assert_eq!(product_state(&old.code), INSTALLSTATE_DEFAULT);
+    }
+    let output = replacement
+        .command("install")
+        .arg("--accept-migration")
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let migrated: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(migrated["action"], "migrate");
+    assert_eq!(product_state(&old.code), INSTALLSTATE_UNKNOWN);
+    assert_eq!(product_state(&replacement.code), INSTALLSTATE_DEFAULT);
+    assert!(!dir.join("obsolete.txt").exists());
+    assert!(dir.join(".rsi-receipt.json").exists());
+    assert_eq!(fs::read_to_string(dir.join("prefs.ini"))?, "user value");
+    assert_eq!(replacement.plan()?["action"], "repair");
+    invoke(rsi("uninstall", exe).arg("--silent"))?;
+    assert_eq!(product_state(&replacement.code), INSTALLSTATE_UNKNOWN);
+    assert_eq!(fs::read_to_string(dir.join("prefs.ini"))?, "user value");
+    Ok(())
+}
+
+#[test]
 #[ignore = "installs disposable signed EXE/MSI pairs and checks Windows Installer registration"]
 fn paired_install_repair_reinstall_update_downgrade_and_arp() -> Result<()> {
     let _guard = MSI_TEST.lock().unwrap_or_else(|e| e.into_inner());

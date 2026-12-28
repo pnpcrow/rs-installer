@@ -272,6 +272,7 @@ mod desktop {
                 engine::detect_exe(&p, &dir, signature["certificate_sha256"].as_str())?
             };
             let language = engine::language(w.project(), &w.options, &detection)?;
+            w.options.migration_preview = detection.migration.clone();
             if detection.installed_version.is_some() {
                 w.installed_dir = Some(dir.clone());
             }
@@ -464,6 +465,7 @@ mod desktop {
             );
             detected["directory"] = json!(dir);
             w.installed_dir = Some(dir);
+            w.options.migration_preview = found.migration;
         } else {
             detected["directory"] = json!(requested);
         }
@@ -505,6 +507,12 @@ mod desktop {
             }
         });
         options.mode = Some(mode);
+        options.accept_migration = msg["accept_migration"] == true;
+        ensure!(
+            options.accept_migration == (mode == Operation::Migrate)
+                && (mode == Operation::Migrate) == options.migration_preview.is_some(),
+            "이전 설치를 확인하고 마이그레이션에 동의하세요."
+        );
         options.accept_rollback = msg["accept_rollback"] == true;
         options.modules = Some(serde_json::from_value(msg["modules"].clone())?);
         options.allow_build = msg["allowBuild"] == true;
@@ -790,6 +798,21 @@ mod desktop {
                             let mut value = response(&action, res);
                             value["revision"] = msg["revision"].clone();
                             reply(&value);
+                        }
+                        "inspect-legacy" if studio => {
+                            let send = worker.clone();
+                            thread::spawn(move || {
+                                let res = serde_json::from_value(msg["strategy"].clone())
+                                    .map_err(anyhow::Error::from)
+                                    .and_then(|strategy| {
+                                        crate::migration::inspect(
+                                            msg["key"].as_str().unwrap_or_default(),
+                                            strategy,
+                                            msg["executable"].as_str().unwrap_or_default(),
+                                        )
+                                    });
+                                let _ = send.send_event(Message::Progress(response(&action, res)));
+                            });
                         }
                         "browse" if !wizard.as_ref().is_some_and(Wizard::can_browse) => {}
                         "open" | "new" | "pick" | "pick-asset" | "import-eula" | "import-tls"

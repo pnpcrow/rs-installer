@@ -69,12 +69,25 @@ pub fn read(path: &Path) -> Result<Verified> {
         .read_to_end(&mut data)?;
     ensure!(data.len() <= MAX_MANIFEST_BYTES, "oversized MSI manifest");
     let mut project: Project = serde_json::from_slice(&data)?;
+    let mut remaining = MAX_MANIFEST_BYTES - data.len();
+    if db.has_stream(super::MIGRATIONS_STREAM) {
+        ensure!(
+            managed && project.migrations.is_empty(),
+            "invalid MSI migrations"
+        );
+        data.clear();
+        db.read_stream(super::MIGRATIONS_STREAM)?
+            .take(remaining as u64 + 1)
+            .read_to_end(&mut data)?;
+        ensure!(data.len() <= remaining, "oversized MSI manifest");
+        remaining -= data.len();
+        project.migrations = serde_json::from_slice(&data)?;
+    }
     if db.has_stream(LOCALIZATION_STREAM) {
         ensure!(
             project.localization.is_default(),
             "duplicate MSI localization"
         );
-        let remaining = MAX_MANIFEST_BYTES - data.len();
         data.clear();
         db.read_stream(LOCALIZATION_STREAM)?
             .take(remaining as u64 + 1)
@@ -225,7 +238,7 @@ pub fn run_driver(
 }
 
 #[cfg(windows)]
-pub(super) fn msiexec() -> Result<PathBuf> {
+pub(crate) fn msiexec() -> Result<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buf = [0; 32768];
@@ -443,6 +456,7 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
     let flag = match op {
         Repair if !maintenance => "/fpums",
         Uninstall => "/x",
+        Migrate => anyhow::bail!("Migration requires the shared engine"),
         Install | Update | Rollback | Reinstall | Repair => "/i",
     };
     let directory = crate::engine::directory(p, opts.dir.as_deref())?;
@@ -568,7 +582,7 @@ pub fn run(bundle: &Verified, requested: Operation, opts: &Options) -> Result<Va
                 .arg(format!("REINSTALL={}", repair.join(",")))
                 .arg("REINSTALLMODE=pums");
         }
-        Repair | Uninstall => {}
+        Repair | Uninstall | Migrate => {}
     }
     if !matches!(op, Repair | Uninstall) {
         let mut selected = vec!["RsiBase".to_owned()];

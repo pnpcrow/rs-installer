@@ -24,6 +24,22 @@ impl Changes {
         })
     }
     pub fn remove(&mut self, old: &Path) -> Result<()> {
+        self.move_to_backup(old).map(|_| ())
+    }
+    /// Check the file that actually moved, even if it was replaced after detection.
+    pub fn remove_verified(&mut self, old: &Path, expected: &str) -> Result<()> {
+        #[cfg(windows)]
+        let _dirs = crate::locked::parents(old.parent().context("missing parent")?)?;
+        let moved = self.move_to_backup(old)?;
+        crate::model::reject_link(&moved)?;
+        ensure!(
+            crate::package::digest(&moved)? == expected,
+            "File changed during migration: {}",
+            old.display()
+        );
+        Ok(())
+    }
+    fn move_to_backup(&mut self, old: &Path) -> Result<PathBuf> {
         ensure!(old.is_file(), "not a regular file: {}", old.display());
         let to = self
             .backup
@@ -31,7 +47,8 @@ impl Changes {
             .unwrap()
             .path()
             .join(self.moves.len().to_string());
-        self.rename(old, &to)
+        self.rename(old, &to)?;
+        Ok(to)
     }
     pub fn add(&mut self, from: &Path, path: &Path) -> Result<()> {
         ensure!(

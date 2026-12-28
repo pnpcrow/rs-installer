@@ -91,6 +91,7 @@ rsi set .\Notes /shortcuts '[{"location":"start_menu","name":"Notes","path":"bin
 | `rsi script <폴더> [--write]` | 스크립트 읽기 또는 stdin으로 교체. 저장 전 JS 구문 확인 |
 | `rsi validate <폴더>` | 구문·파일·의존성·원격 설정 검사. 원격 주소에 연결하거나 훅을 실행하지 않음 |
 | `rsi plan <폴더 또는 EXE·MSI>` | 선택 결과, 의존 순서, 실행 명령, 관리자 권한 필요 여부와 서비스·드라이버 설정 출력 |
+| `rsi legacy <등록 키> --strategy cleanup --executable bin/App.exe` | 현재 사용자의 기존 앱 정보를 읽고 [전환 규칙](migration.md)을 JSON으로 출력. `uninstall`은 등록된 제거 EXE를 확인하고 `msi`는 ProductCode를 사용 |
 | `rsi hash <파일>` | SHA-256 출력 |
 | `rsi prefetch <폴더 또는 EXE·MSI>` | 선택한 원격 입력만 검증해 재사용할 캐시에 저장 |
 | `rsi build <폴더> [--both]` | 기본 형식 하나를 서명하거나 `--both`로 두 파일을 함께 서명. 단일 출력 경로는 `output`, 동시 출력은 `exe.output`과 `msi.output` |
@@ -144,7 +145,7 @@ function afterInstall(ctx) {
 | `afterModule(ctx)` | 선택한 모듈 하나를 임시 폴더에 준비한 뒤, 의존성 순서대로 호출 |
 | `afterInstall(ctx)` | 모든 파일 준비 후, 설치 경로에 반영하기 전 |
 | `startup(ctx)` | 새 설치·업데이트·재설치·다운그레이드의 `afterInstall` 직후. [로그인 시 자동 실행](#로그인-시-자동-실행)에 사용할 실행 파일과 인수 반환 |
-| `migrateSettings(ctx)` | 업데이트 시 `afterInstall` 이후, 설치 폴더 반영 전. [설정 변환 예제](maintenance.md) |
+| `migrateSettings(ctx)` | [업데이트](maintenance.md)와 [이전 설치 전환](migration.md) 시 `afterInstall` 이후, 기존 앱 제거와 설치 폴더 반영 전 |
 | `beforeUninstall(ctx)` | 기존 파일을 제거하기 전. 파일 생성 불가 |
 
 `ctx`에는 `app`, `directory`, `modules`(ID 배열), `module`(현재 ID 또는 null), `os`, `arch`, `language`, `variables`, `operation`, `previousVersion`, `settingsVersion`, `upgrading`, `repairing`, `autoupdate`가 있습니다. `ctx.autoupdate`는 앱에서 `--autoupdate`로 실행한 경우에만 참입니다. `log(text)`는 진행 로그를 남깁니다. `writeFile(relativePath, text)`와 `writeIni(relativePath, sections)`는 임시 폴더에 UTF-8 파일을 만들고 관리 목록에 포함합니다. 설정 변환 단계에서 선언한 기본 설정 파일을 교체할 수 있습니다. 다른 훅에서는 중복 경로를 거부합니다. 복구할 파일이 없으면 설치 훅은 실행되지 않습니다.

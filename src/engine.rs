@@ -315,6 +315,22 @@ pub(crate) fn translate_warning(p: &Project, tag: &str, detected: &mut Detection
     }
 }
 
+fn integration_error(p: &Project, lang: &str, error: anyhow::Error) -> anyhow::Error {
+    match error.downcast::<integration::Collision>() {
+        Ok(integration::Collision::Registry(key)) => {
+            anyhow::anyhow!("{} {key}", localization::text(p, lang, "registryCollision"))
+        }
+        Ok(integration::Collision::Shortcut(path)) => {
+            anyhow::anyhow!(
+                "{} {}",
+                localization::text(p, lang, "shortcutCollision"),
+                path.display()
+            )
+        }
+        Err(error) => error,
+    }
+}
+
 pub fn plan(p: &Project, opts: &Options, cert: Option<&str>) -> Result<Value> {
     let dir = directory(p, opts.dir.as_deref())?;
     let native = p.package_format == model::PackageFormat::Msi || p.scope == model::Scope::Machine;
@@ -906,16 +922,7 @@ fn run_inner(
         &maintenance,
         op,
     )
-    .map_err(
-        |err| match err.downcast::<integration::RegistryCollision>() {
-            Ok(conflict) => anyhow::anyhow!(
-                "{} {}",
-                localization::text(&p, &lang, "registryCollision"),
-                conflict.0
-            ),
-            Err(err) => err,
-        },
-    )?;
+    .map_err(|err| integration_error(&p, &lang, err))?;
     // The same read that decided whether to write determines ownership.
     // Finalize the receipt inside the transaction, before hashing it for
     // Finish choices or handing registration to Windows Installer.
@@ -1004,7 +1011,8 @@ fn run_inner(
         };
         choice.verify(&dir, installed)?;
     }
-    let startup_changes = sign_in(&dir, &p.app.id, before, after, op)?;
+    let startup_changes = sign_in(&dir, &p.app.id, before, after, op)
+        .map_err(|err| integration_error(&p, &lang, err))?;
     let startup_offer = if opts.defer_desktop {
         startup.as_ref().map(|s| s.offer(&dir)).transpose()?
     } else {

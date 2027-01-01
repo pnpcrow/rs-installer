@@ -111,11 +111,14 @@ pub(super) fn finish(
     // protection for settings that their original uninstaller still needs.
     let mut raw: Value = serde_json::from_slice(&bytes)?;
     let receipt: Receipt = serde_json::from_value(raw.clone())?;
+    let localized_error =
+        |err| integration_error(&receipt.project, &receipt.project.wizard_language, err);
     let mut changes = Vec::new();
     if let Some(checked) = desktop {
-        changes.push(update_desktop(
-            dir, &receipt, offer, checked, &mut raw, apply,
-        )?);
+        changes.push(
+            update_desktop(dir, &receipt, offer, checked, &mut raw, apply)
+                .map_err(localized_error)?,
+        );
     }
     if let Some(checked) = startup {
         let choice = receipt.startup.as_ref().context("missing startup choice")?;
@@ -130,13 +133,16 @@ pub(super) fn finish(
             choice.verify(dir, &receipt.files)?;
         }
         if checked != choice.enabled {
-            changes.push(sign_in(
-                dir,
-                &receipt.project.app.id,
-                choice.active(),
-                checked.then_some(&choice.launch),
-                Operation::Install,
-            )?);
+            changes.push(
+                sign_in(
+                    dir,
+                    &receipt.project.app.id,
+                    choice.active(),
+                    checked.then_some(&choice.launch),
+                    Operation::Install,
+                )
+                .map_err(localized_error)?,
+            );
             raw["startup"]["enabled"] = json!(checked);
         }
     }

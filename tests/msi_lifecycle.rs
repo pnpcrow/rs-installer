@@ -448,6 +448,99 @@ fn signed_user_msi_lifecycle() -> Result<()> {
 static MSI_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
+#[ignore = "updates a disposable signed app that republishes its Start menu shortcut"]
+fn update_preserves_app_published_shortcut() -> Result<()> {
+    use windows::{
+        Win32::{
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize, IPersistFile,
+            },
+            UI::Shell::{IShellLinkW, ShellLink},
+        },
+        core::{HSTRING, Interface},
+    };
+    let _guard = MSI_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let dir = root.join("installed");
+    let id = format!("RsiShortcut{}", Uuid::new_v4().simple());
+    let programs: String = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders")?
+        .get_value("Programs")?;
+    let shortcut = Path::new(&programs).join(format!("{id}.lnk"));
+    ensure!(!shortcut.try_exists()?);
+    let mut p = invoke(rsi("init", root).args(["--id", &id, "--name", &id]))?["project"].take();
+    p["shortcuts"] = json!([{"name":id,"path":"app.exe","location":"start_menu"}]);
+    fs::copy(env::current_exe()?, root.join("payload/app.exe"))?;
+    // Optionally exercise older packages through today's CLI.
+    let packager =
+        env::var_os("RSI_TEST_PACKAGER").unwrap_or_else(|| env!("CARGO_BIN_EXE_rsi").into());
+    let mut build = |version: &str| -> Result<(Package, PathBuf)> {
+        p["app"]["version"] = json!(version);
+        fs::write(root.join("installer.json"), serde_json::to_vec(&p)?)?;
+        let result = invoke(
+            Command::new(&packager)
+                .env_remove("RSI_SIGN_THUMBPRINT")
+                .env_remove("RSI_TIMESTAMP_URL")
+                .args(["--json", "build"])
+                .arg(root)
+                .arg("--both"),
+        )?;
+        Ok((
+            Package::from_result(root, &result["msi"])?,
+            PathBuf::from(result["exe"]["output"].as_str().context("no EXE")?),
+        ))
+    };
+    let (old, _) = build("0.1.3")?;
+    let (new, exe) = build("0.2.1")?;
+    invoke(old.command("install").arg("--dir").arg(&dir))?;
+    let initial = fs::read(&shortcut)?;
+    // The test owns only the randomly named link created above. Remove it
+    // after uninstall only if the contents still match our test's publication.
+    struct Published<'a>(&'a Path, Vec<u8>);
+    impl Drop for Published<'_> {
+        fn drop(&mut self) {
+            if fs::read(self.0).is_ok_and(|data| data == self.1) {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+    }
+    // SAFETY: COM calls and all interfaces stay in this thread's apartment.
+    // Save metadata only. Never resolve or run the target.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let publish = || -> Result<()> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            let path = HSTRING::from(dir.join("app.exe").as_path());
+            link.SetPath(&path)?;
+            link.SetIconLocation(&path, 0)?;
+            link.SetDescription(&HSTRING::from("App notification sender"))?;
+            let file: IPersistFile = link.cast()?;
+            file.Save(&HSTRING::from(shortcut.as_path()), true)?;
+            Ok(())
+        };
+        let result = publish();
+        CoUninitialize();
+        result?;
+    }
+    let app_link = Published(&shortcut, fs::read(&shortcut)?);
+    assert_ne!(initial, app_link.1);
+    let upgrade = invoke(rsi("install", &exe).arg("--silent"))?;
+    assert_eq!(upgrade["action"], "update");
+    assert_eq!(fs::read(&shortcut)?, app_link.1);
+    old.install(&["--mode", "rollback", "--accept-rollback"], "rollback")?;
+    assert_eq!(fs::read(&shortcut)?, app_link.1);
+    new.install(&[], "update")?;
+    assert_eq!(fs::read(&shortcut)?, app_link.1);
+    invoke(&mut new.command("uninstall"))?;
+    assert_eq!(fs::read(&shortcut)?, app_link.1);
+    drop(app_link);
+    assert!(!shortcut.try_exists()?);
+    Ok(())
+}
+
+#[test]
 #[ignore = "migrates a disposable native current-user MSI to a separate product family"]
 fn external_msi_migration() -> Result<()> {
     let _guard = MSI_TEST.lock().unwrap_or_else(|e| e.into_inner());

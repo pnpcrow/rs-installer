@@ -6,13 +6,20 @@ pub use platform::{Undo, apply, installed_location, known_folder, startup};
 #[cfg(all(windows, test))]
 pub use platform::{desktop_at as test_desktop, startup_at as test_startup};
 
-/// Only report the location. The current registry data can be private.
+/// Only report the location. Existing values and command lines can be private.
 #[derive(Debug)]
-pub struct RegistryCollision(pub String);
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum Collision {
+    Registry(String),
+    Shortcut(std::path::PathBuf),
+}
 
-impl std::fmt::Display for RegistryCollision {
+impl std::fmt::Display for Collision {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Registry collision at {}", self.0)
+        match self {
+            Self::Registry(key) => write!(f, "Registry collision at {key}"),
+            Self::Shortcut(path) => write!(f, "Shortcut collision: {}", path.display()),
+        }
     }
 }
 
@@ -275,7 +282,7 @@ mod platform {
                     return Ok(());
                 }
                 if new.is_some() {
-                    bail!(super::RegistryCollision(format!(r"HKCU\{key} [{name}]")));
+                    bail!(super::Collision::Registry(format!(r"HKCU\{key} [{name}]")));
                 }
                 return Ok(());
             }
@@ -460,6 +467,72 @@ mod platform {
             }
             Ok(())
         }
+
+        /// An application can rewrite its own .lnk to add a toast AppUserModelID,
+        /// description or icon. Compare only a plain, direct EXE launch. Never
+        /// Resolve, execute, save or claim ownership of the existing shortcut.
+        fn matches_launcher(&self, expected: &Link) -> Result<bool> {
+            use windows::Win32::{
+                Foundation::MAX_PATH,
+                System::Com::STGM_READ,
+                UI::Shell::{
+                    IShellLinkDataList, SLDF_HAS_ARGS, SLDF_HAS_DARWINID, SLDF_HAS_EXP_SZ,
+                    SLDF_PREFER_ENVIRONMENT_PATH, SLDF_RUN_WITH_SHIMLAYER, SLDF_RUNAS_USER,
+                    SLGP_RAWPATH,
+                },
+            };
+            if !expected.arguments.is_empty()
+                || !expected
+                    .target
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                return Ok(false);
+            }
+            let Some(parent) = expected.target.parent() else {
+                return Ok(false);
+            };
+            let _locked = crate::locked::lock(&expected.dest, false)?;
+            let mut path = [0u16; MAX_PATH as usize];
+            let mut cwd = [0u16; MAX_PATH as usize];
+            let mut args = [0u16; MAX_PATH as usize];
+            // SAFETY: All interfaces remain in this apartment. Load uses a
+            // read-only handle and all output buffers are sized in WCHARs.
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                let persist: IPersistFile = link.cast()?;
+                persist.Load(&HSTRING::from(expected.dest.as_path()), STGM_READ)?;
+                let data: IShellLinkDataList = link.cast()?;
+                let special = SLDF_HAS_ARGS
+                    | SLDF_RUNAS_USER
+                    | SLDF_HAS_DARWINID
+                    | SLDF_RUN_WITH_SHIMLAYER
+                    | SLDF_HAS_EXP_SZ
+                    | SLDF_PREFER_ENVIRONMENT_PATH;
+                if data.GetFlags()? & special.0 as u32 != 0 {
+                    return Ok(false);
+                }
+                link.GetPath(&mut path, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+                link.GetWorkingDirectory(&mut cwd)?;
+                link.GetArguments(&mut args)?;
+            }
+            // Compare spelled paths without following an untrusted target,
+            // expanding variables or accepting a possibly truncated prefix.
+            let matches = |buf: &[u16], wanted: &Path| {
+                buf.iter()
+                    .position(|ch| *ch == 0)
+                    .filter(|n| *n > 0 && *n < buf.len() - 1)
+                    .and_then(|n| String::from_utf16(&buf[..n]).ok())
+                    .is_some_and(|s| {
+                        Path::new(&s)
+                            .as_os_str()
+                            .eq_ignore_ascii_case(wanted.as_os_str())
+                    })
+            };
+            Ok(args[0] == 0
+                && matches(&path, &expected.target)
+                && (cwd[0] == 0 || matches(&cwd, parent)))
+        }
     }
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -636,7 +709,7 @@ mod platform {
             if op == Operation::Repair {
                 LinkMode::Repair
             } else {
-                LinkMode::Finish
+                LinkMode::Startup
             },
         )?;
         Ok(undo)
@@ -666,7 +739,7 @@ mod platform {
             &link_owner(&old.app.id, directory),
             &before,
             &after,
-            LinkMode::Finish,
+            LinkMode::Desktop,
         )?;
         Ok(undo)
     }
@@ -711,7 +784,8 @@ mod platform {
     enum LinkMode {
         Sync,
         Repair,
-        Finish,
+        Desktop,
+        Startup,
     }
 
     impl From<Operation> for LinkMode {
@@ -744,8 +818,13 @@ mod platform {
             let exists = optional(dest.symlink_metadata())?.is_some();
             if exists {
                 reject_link(dest)?;
-                if mode == LinkMode::Repair || (mode == LinkMode::Finish && previous == next) {
-                    ensure!(dest.is_file(), "Shortcut collision: {}", dest.display());
+                ensure!(
+                    next.is_none() || dest.is_file(),
+                    super::Collision::Shortcut(dest.clone())
+                );
+                if mode == LinkMode::Repair
+                    || (matches!(mode, LinkMode::Desktop | LinkMode::Startup) && previous == next)
+                {
                     // Keeping an existing launcher must not replace a user's
                     // edits or silently adopt a modified shortcut as ours.
                     continue;
@@ -769,7 +848,16 @@ mod platform {
                 let owned =
                     dest.is_file() && saved.is_some() && saved.as_ref() == Some(&digest(dest)?);
                 if !owned {
-                    ensure!(next.is_none(), "Shortcut collision: {}", dest.display());
+                    if let Some(wanted) = next {
+                        ensure!(
+                            mode != LinkMode::Startup
+                                && (previous.is_some() || read(hashes, &key)?.is_none())
+                                && com.matches_launcher(wanted).unwrap_or(false),
+                            super::Collision::Shortcut(dest.clone())
+                        );
+                    }
+                    // Keep the existing bytes. Retire any stale ownership hash
+                    // transactionally so even a later uninstall leaves it alone.
                     undo.write(hashes, &key, saved.as_ref(), None, WriteMode::ManageOwned)?;
                     continue;
                 }
@@ -1311,6 +1399,135 @@ mod platform {
             assert_eq!(hash_count()?, 0);
             assert!(change(None, Some(&plain), Install).is_err());
             assert_eq!(fs::read(&dest)?, b"user edit");
+            Ok(())
+        }
+
+        // Some apps republish their Start menu shortcut at launch to attach
+        // toast metadata. The description, icon and missing Start-in directory
+        // all change the bytes without changing the program that will run.
+        fn publish_app_link(dest: &Path, target: &Path) -> Result<()> {
+            // SAFETY: the caller owns the COM apartment and both paths belong
+            // to a temporary test directory. The link is never executed.
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.SetPath(&HSTRING::from(target))?;
+                link.SetDescription(&HSTRING::from("Notification sender"))?;
+                link.SetIconLocation(&HSTRING::from(target), 0)?;
+                let persist: IPersistFile = link.cast()?;
+                persist.Save(&HSTRING::from(dest), true)?;
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn app_republished_shortcut_survives_maintenance_without_adoption() -> Result<()> {
+            use Operation::*;
+            let root = tempfile::tempdir()?;
+            let key = TestKey::create(root.path())?;
+            let target = root.path().join("알림 앱.exe");
+            let dest = root.path().join("Example.lnk");
+            fs::write(&target, b"fixture")?;
+            let com = Apartment::open()?;
+            let desired = Links::from([(
+                "example".into(),
+                Link {
+                    dest: dest.clone(),
+                    target: target.clone(),
+                    arguments: String::new(),
+                },
+            )]);
+            let empty = Links::new();
+            let change = |before: &Links, after: &Links, op: Operation| -> Result<Undo> {
+                let mut undo = Undo::default();
+                update_links(&mut undo, &com, &key.0, "test", before, after, op.into())?;
+                Ok(undo)
+            };
+            let count = || -> Result<u32> { Ok(hkcu().open_subkey(&key.0)?.query_info()?.values) };
+            change(&empty, &desired, Install)?.commit();
+            let original = fs::read(&dest)?;
+            publish_app_link(&dest, &target)?;
+            let published = fs::read(&dest)?;
+            assert_ne!(published, original);
+            // A later failure must undo changes to our ownership record only.
+            drop(change(&desired, &desired, Update)?);
+            assert_eq!(count()?, 1);
+            assert_eq!(fs::read(&dest)?, published);
+            for op in [Update, Repair, Reinstall, Rollback, Update] {
+                change(&desired, &desired, op)?.commit();
+                assert_eq!(fs::read(&dest)?, published);
+                assert_eq!(count()?, 0);
+            }
+            change(&desired, &empty, Uninstall)?.commit();
+            assert_eq!(fs::read(&dest)?, published);
+            change(&empty, &desired, Install)?.commit();
+            assert_eq!(count()?, 0);
+            // A missing link recreated on repair is ours again.
+            fs::remove_file(&dest)?;
+            change(&desired, &desired, Repair)?.commit();
+            assert_eq!(count()?, 1);
+            change(&desired, &empty, Uninstall)?.commit();
+            assert!(!dest.exists());
+            Ok(())
+        }
+
+        #[test]
+        fn different_launch_commands_and_startup_links_still_conflict() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let key = TestKey::create(root.path())?;
+            let dest = root.path().join("test.lnk");
+            let target = root.path().join("program.exe");
+            let other = root.path().join("another/program.exe");
+            fs::create_dir(other.parent().unwrap())?;
+            for path in [&target, &other] {
+                fs::write(path, b"same contents")?;
+            }
+            let com = Apartment::open()?;
+            let desired = Links::from([(
+                "test".into(),
+                Link {
+                    dest: dest.clone(),
+                    target: target.clone(),
+                    arguments: String::new(),
+                },
+            )]);
+            let rejected = |mode| -> Result<()> {
+                let original = fs::read(&dest)?;
+                let mut undo = Undo::default();
+                let error = update_links(
+                    &mut undo,
+                    &com,
+                    &key.0,
+                    "test",
+                    &Links::new(),
+                    &desired,
+                    mode,
+                )
+                .unwrap_err();
+                assert!(
+                    matches!(error.downcast_ref::<crate::integration::Collision>(),
+                    Some(crate::integration::Collision::Shortcut(path)) if path == &dest)
+                );
+                assert_eq!(fs::read(&dest)?, original);
+                assert_eq!(hkcu().open_subkey(&key.0)?.query_info()?.values, 0);
+                Ok(())
+            };
+            com.create(&other, "", &dest)?;
+            rejected(LinkMode::Sync)?;
+            com.create(&target, "--different", &dest)?;
+            rejected(LinkMode::Sync)?;
+            rejected(LinkMode::Desktop)?;
+            publish_app_link(&dest, &target)?;
+            rejected(LinkMode::Startup)?;
+            // SAFETY: The COM apartment is open and all paths are private.
+            // A different working directory changes how the same EXE starts.
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.SetPath(&HSTRING::from(target.as_path()))?;
+                link.SetWorkingDirectory(&HSTRING::from(other.parent().unwrap()))?;
+                let persist: IPersistFile = link.cast()?;
+                persist.Save(&HSTRING::from(dest.as_path()), true)?;
+            }
+            rejected(LinkMode::Sync)?;
             Ok(())
         }
 
